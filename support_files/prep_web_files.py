@@ -1,6 +1,5 @@
 import hashlib
 from typing import TYPE_CHECKING, Any
-import requests
 
 if TYPE_CHECKING:
     Import: Any = None
@@ -47,18 +46,6 @@ def load_checksum_file(input_file):
         return f.readline().strip()
 
 
-def minify_css(c):
-    minify_req = requests.post("https://www.toptal.com/developers/cssminifier/api/raw", {"input": c.read().decode('utf-8')})
-    return c if minify_req is False else minify_req.text.encode('utf-8')
-
-def minify_js(js):
-    minify_req = requests.post('https://www.toptal.com/developers/javascript-minifier/api/raw', {'input': js.read().decode('utf-8')})
-    return js if minify_req is False else minify_req.text.encode('utf-8')
-
-def minify_html(html):
-    minify_req = requests.post('https://www.toptal.com/developers/html-minifier/api/raw', {'input': html.read().decode('utf-8')})
-    return html if minify_req is False else minify_req.text.encode('utf-8')
-
 # gzip web files
 def prepare_www_files():
     HEADER_FILE = join(env.get("PROJECT_DIR"), "include", "webFiles.h")
@@ -98,18 +85,19 @@ def prepare_www_files():
         for file in files_to_gzip:
             gz_file = file + ".gz"
             file_name = basename(file)
-            with open(file, "rb") as src, gzip.open(gz_file, "wb") as dst:
-                ext = file_name.rsplit(".", 1)[-1].lower()
-                if ext == 'html':
-                    minified = minify_html(src)
-                elif ext == 'css':
-                    minified = minify_css(src)
-                elif ext == 'js':
-                    minified = minify_js(src)
-                else:
-                    raise ValueError(f"Unsupported file type: {ext}")
-
-                dst.write(minified)
+            # Embedded as-is, gzip only: no online minifier. A third-party
+            # minifier made the build depend on the network and once shipped a
+            # Cloudflare challenge page in place of every WebUI file; gzip alone
+            # costs only a few KB of flash and keeps builds offline-safe.
+            ext = file_name.rsplit(".", 1)[-1].lower()
+            if ext not in filetypes_to_gzip:
+                raise ValueError(f"Unsupported file type: {ext}")
+            # mtime=0: the gzip header carries no build time, so a clean
+            # rebuild of the same commit is byte-identical.
+            with open(file, "rb") as src, open(gz_file, "wb") as raw, gzip.GzipFile(
+                filename=file_name, mode="wb", fileobj=raw, mtime=0
+            ) as dst:
+                dst.write(src.read())
 
             with open(gz_file, "rb") as gz:
                 compressed_data = gz.read()

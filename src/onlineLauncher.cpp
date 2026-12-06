@@ -57,7 +57,9 @@ bool wifiConnect(const String &ssid, int encryptation, bool isAP) {
             if (!found) {
                 if (setWifiCredential(ssid, pwd)) {
                     found = true;
-                    launcherConsolePrintf("wifiConnect: ssid->%s, pwd->%s\n", ssid.c_str(), pwd.c_str());
+                    launcherConsolePrintf(
+                        "wifiConnect: saved credentials for %s\n", ssid.c_str()
+                    ); // never echo the password
                     saveConfigs();
                 } else {
                     launcherConsolePrintln("wifiConnect: failed to store new WiFi entry");

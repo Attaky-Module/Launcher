@@ -161,6 +161,9 @@ bool onlyBins;
 bool bootToApp = true;
 uint8_t bootTimer = 4;
 bool DDLB = false;
+bool wifiAutoConnect = false;
+bool matrixRain = true;
+bool menuCarousel = false;
 int LauncherOnKey = -1;
 bool LauncherKeyLvl = false;
 bool noDotFiles;
@@ -252,7 +255,7 @@ void setup() {
             nvsHandle.commit();
         }
     }
-    if(init) ESP.restart();
+    if (init) ESP.restart();
 
 #endif
 
@@ -395,10 +398,9 @@ void setup() {
             }
             if (shortcutHit) continue;
 
-            // Enable touch the center of the screen to get into Launcher
-            int third_x = tftWidth / 3;
-            int third_y = tftHeight / 3;
-            if (t->x > third_x * 1 && t->x < third_x * 2 && ((t->y > third_y && t->y < third_y * 2))) {
+            // Tap the brand block (wordmark + title) to get into Launcher; its
+            // hit box is the painted block itself, not a fixed screen ninth.
+            if (bootBrandHit(t->x, t->y)) {
                 tft->fillScreen(BGCOLOR);
                 touchPoint.pressed = false;
                 goto Launcher;
@@ -462,6 +464,44 @@ Launcher:
 #if LED > 0 && defined(HEADLESS)
     launcherGpioWrite(LED, LED_ON ? LOW : HIGH); // turn off the LED
 #endif
+}
+
+// One-shot background worker for the "Connect WiFi on boot" CFG setting: scan,
+// intersect with the saved credentials and connect to the first saved
+// network in range, so network features (WebUI etc.) work without the
+// manual connect step. Best-effort by design: every failure just logs and
+// gives up -- the user can still connect by hand from the WebUI tile.
+static void autoWifiConnectTask(void *) {
+    std::vector<LauncherWifiAp> networks;
+    if (launcherWifiScan(networks) < 0) {
+        launcherConsolePrintln("Auto WiFi: scan failed");
+    } else if (networks.empty()) {
+        launcherConsolePrintln("Auto WiFi: no networks in range");
+    } else {
+        std::vector<LauncherSavedWifiNetwork> saved = getSavedWifiNetworks();
+        if (saved.empty()) {
+            launcherConsolePrintln("Auto WiFi: no saved credentials");
+        } else {
+            for (const LauncherWifiAp &network : networks) {
+                String networkSsid = network.ssid.c_str();
+                if (networkSsid.isEmpty()) continue;
+                for (const LauncherSavedWifiNetwork &entry : saved) {
+                    if (networkSsid != entry.ssid) continue;
+                    String savedPwd;
+                    if (!getWifiCredential(entry.ssid, savedPwd)) continue;
+                    launcherConsolePrintf("Auto WiFi: connecting to %s\n", entry.ssid.c_str());
+                    if (launcherWifiConnect(entry.ssid.c_str(), savedPwd.c_str(), 6000)) {
+                        launcherConsolePrintf("Auto WiFi: connected to %s\n", entry.ssid.c_str());
+                        vTaskDelete(nullptr);
+                        return;
+                    }
+                    launcherConsolePrintln("Auto WiFi: connect failed, next candidate");
+                }
+            }
+            launcherConsolePrintln("Auto WiFi: no saved network in range");
+        }
+    }
+    vTaskDelete(nullptr);
 }
 
 /**********************************************************************
@@ -542,10 +582,22 @@ void loop() {
 
     opt = menuItems.size(); // number of options in the menu
     update_sd = sdcardMounted;
+    // Menu items capture FGCOLOR/ALCOLOR when built; CFG -> UI Color can
+    // change the scheme while this loop keeps running, so follow it on every
+    // full redraw or the tiles stay in the old colour next to the new chrome.
+    uint16_t itemFg = FGCOLOR, itemAl = ALCOLOR;
     while (1) {
         if (redraw) {
+            if (itemFg != FGCOLOR || itemAl != ALCOLOR) {
+                for (auto &o : menuItems) {
+                    if (o.color == itemFg) o.color = FGCOLOR;
+                    else if (o.color == itemAl) o.color = ALCOLOR;
+                }
+                itemFg = FGCOLOR;
+                itemAl = ALCOLOR;
+            }
             if (update_sd != sdcardMounted) {
-                for (auto o : menuItems) {
+                for (auto &o : menuItems) {
                     if (o.name == "SD") o.active = sdcardMounted;
                     if (o.name == "USB") o.active = sdcardMounted;
                 }
@@ -566,6 +618,15 @@ void loop() {
                 first_loop = false;
                 launcherDelayMs(350);
                 resetGlobals(); // avoid leaking command after menu is shown
+                // Connect WiFi on boot (CFG setting): one background attempt per
+                // boot, right after the menu first appears.
+                static bool autoWifiTried = false;
+                if (wifiAutoConnect && !autoWifiTried) {
+                    autoWifiTried = true;
+                    if (!launcherWifiIsConnected()) {
+                        xTaskCreate(autoWifiConnectTask, "autoWifi", 4096, nullptr, 1, nullptr);
+                    }
+                }
             }
         }
 #ifndef E_PAPER_DISPLAY
@@ -660,8 +721,10 @@ void loop() {
             redraw = true;
         };
 
-        if (check(UpPress)) { moveMainMenuRow(-1); }
-        if (check(DownPress)) { moveMainMenuRow(1); }
+        // In carousel layout the Up/Down row jump has no meaning (Prev/Next
+        // rotate the ring), so only consume the presses.
+        if (check(UpPress) && !menuCarousel) { moveMainMenuRow(-1); }
+        if (check(DownPress) && !menuCarousel) { moveMainMenuRow(1); }
 #endif
 
         // Select and run function

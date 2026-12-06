@@ -634,6 +634,34 @@ String generalKeyboard(
         }
 #endif
 
+#if defined(ATTAKY_CORE)
+        // Physical keyboard input alongside touch. KeyStroke is filled by
+        // boards/attaky-core/interface.cpp
+        // keyboardPoll() when a Control_Keyboard module is attached; absent
+        // modules leave KeyStroke empty so this is a no-op. Mirrors the
+        // USE_CARDKB2 block above.
+        if (KeyStroke.pressed) {
+            wakeUpScreen();
+            if (KeyStroke.exit_key) { // Fn+DEL cancels
+                resetGlobals();
+                current_text = KEY_ESCAPE;
+                break;
+            }
+            if (KeyStroke.enter) {
+                resetGlobals();
+                break;
+            }
+            tft->setTextColor(getComplementaryColor(BGCOLOR), BGCOLOR);
+            tft->setCursor(cursor_x, cursor_y);
+            if (KeyStroke.del) handleDelete(current_text, cursor_x, cursor_y);
+            for (auto ch : KeyStroke.word) {
+                handleCharacterAdd(current_text, ch, cursor_x, cursor_y, max_size);
+            }
+            resetGlobals();
+            redraw = true;
+        }
+#endif
+
         if (launcherMillis() - last_input_time > 250) { // INPUT DEBOUCING
             // waits at least 250ms before accepting another input, to prevent rapid involuntary repeats
 

@@ -233,6 +233,21 @@ extern uint8_t bootTimer;
 // bypassing it on other reset reasons (e.g. deep sleep wake).
 extern bool DDLB;
 
+// Connect WiFi on boot (CFG; distinct from the upstream autoConnect): when true, connect to the first
+// reachable saved WiFi network in the background once the main menu appears, so network features (WebUI etc.)
+// work without the manual "my Network" step. Default off.
+extern bool wifiAutoConnect;
+
+// Matrix Rain boot animation: when true, the boot splash's random-character
+// sprinkle is replaced by an animated falling-digit rain (the Attaky wordmark
+// ink cells and the title are never rained on). Default true on this fork.
+extern bool matrixRain;
+
+// Carousel main menu: when true, the main menu shows the selected tile
+// centered and enlarged with its neighbours smaller to the sides, and
+// Prev/Next rotate the carousel. Default false (upstream fixed grid).
+extern bool menuCarousel;
+
 // GPIO checked by the bootloader to force entry into the Launcher regardless
 // of DDLB. -1 disables the check.
 extern int LauncherOnKey;

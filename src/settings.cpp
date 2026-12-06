@@ -163,6 +163,24 @@ int applySettingsFromRoot(JsonObject setting) {
         log_i("applySettingsFromRoot: missing DDLB");
     }
 
+    if (setting["wifiAutoConnect"].is<bool>()) wifiAutoConnect = setting["wifiAutoConnect"].as<bool>();
+    else {
+        count++;
+        log_i("applySettingsFromRoot: missing wifiAutoConnect");
+    }
+
+    if (setting["matrixRain"].is<bool>()) matrixRain = setting["matrixRain"].as<bool>();
+    else {
+        count++;
+        log_i("applySettingsFromRoot: missing matrixRain");
+    }
+
+    if (setting["menuCarousel"].is<bool>()) menuCarousel = setting["menuCarousel"].as<bool>();
+    else {
+        count++;
+        log_i("applySettingsFromRoot: missing menuCarousel");
+    }
+
     // LauncherOnKey is bound to this specific device's MAC (same as rotation) so an SD
     // card shared across multiple physical units of the same board doesn't cross-apply it.
     String key_dev_name = get_efuse_mac_as_string() + "-" + device_name + "-key";
@@ -312,6 +330,9 @@ void populateSettingsFromGlobals(JsonObject setting) {
     setting["bootToApp"] = bootToApp;
     setting["bootTimer"] = bootTimer;
     setting["DDLB"] = DDLB;
+    setting["wifiAutoConnect"] = wifiAutoConnect;
+    setting["matrixRain"] = matrixRain;
+    setting["menuCarousel"] = menuCarousel;
     setting["LauncherKeyLvl"] = LauncherKeyLvl;
     setting["noDotFiles"] = noDotFiles;
     setting["autoBackup"] = autoBackup;
@@ -646,6 +667,15 @@ void settings_menu() {
                  saveConfigs();
              }}
         );
+        // Connect WiFi on boot: join the first reachable saved WiFi network in
+        // the background once the main menu appears, so the WebUI etc. are
+        // ready without the manual "my Network" step. Kept right under the
+        // upstream "Auto connect to known Wifi" (which only skips the network
+        // picker when a WiFi feature is opened) and named apart from it.
+        options.push_back({wifiAutoConnect ? "[x] Connect WiFi on boot" : "[ ] Connect WiFi on boot", [=]() {
+                               wifiAutoConnect = !wifiAutoConnect;
+                               saveConfigs();
+                           }});
         options.push_back({bootToApp ? "[ ] Boot to Launcher" : "[x] Boot to Launcher", [=]() {
                                bootToApp = !bootToApp;
                                saveConfigs();
@@ -658,6 +688,20 @@ void settings_menu() {
         // into the launcher or not when waking from deep sleep.
         options.push_back({DDLB ? "[ ] DeepSleep starts Launcher" : "[x] DeepSleep starts Launcher", [=]() {
                                DDLB = !DDLB;
+                               saveConfigs();
+                           }});
+        // Matrix Rain: replace the static random-character sprinkle of the boot
+        // splash with an animated falling-digit rain (the Attaky wordmark ink
+        // cells and the title stay untouched).
+        options.push_back({matrixRain ? "[x] Matrix Rain" : "[ ] Matrix Rain", [=]() {
+                               matrixRain = !matrixRain;
+                               saveConfigs();
+                           }});
+        // Carousel main menu: the selected tile sits centered and enlarged with
+        // its neighbours smaller to the sides; Prev/Next rotate the carousel.
+        // The default layout is the upstream fixed grid.
+        options.push_back({menuCarousel ? "[x] Carousel main menu" : "[ ] Carousel main menu", [=]() {
+                               menuCarousel = !menuCarousel;
                                saveConfigs();
                            }});
 #if defined(LAUNCHER_GPIO_KEYS)
@@ -939,7 +983,7 @@ void setBrightnessMenu() {
 **********************************************************************/
 void setUiColor() {
     options = {
-        {"Default",
+        {"Attaky",
          [&]() {
              FGCOLOR = 0x07E0;
              BGCOLOR = 0x0000;
@@ -1087,6 +1131,9 @@ bool saveIntoNVS() {
     ok &= lnvs::setBool(h, "bootToApp", bootToApp);
     ok &= nvs_set_u8(h, "bootTimer", bootTimer) == ESP_OK;
     ok &= lnvs::setBool(h, "DDLB", DDLB);
+    ok &= lnvs::setBool(h, "wifiAutoConnect", wifiAutoConnect);
+    ok &= lnvs::setBool(h, "matrixRain", matrixRain);
+    ok &= lnvs::setBool(h, "menuCarousel", menuCarousel);
     ok &= lnvs::setInt(h, "LauncherOnKey", LauncherOnKey);
     ok &= lnvs::setBool(h, "LauncherKeyLvl", LauncherKeyLvl);
     ok &= lnvs::setBool(h, "noDotFiles", noDotFiles);
@@ -1174,6 +1221,9 @@ void defaultValues() {
     bootToApp = true;
     bootTimer = 4;
     DDLB = false;
+    wifiAutoConnect = false;
+    matrixRain = true;
+    menuCarousel = false;
     LauncherOnKey = -1;
     LauncherKeyLvl = false;
     noDotFiles = true;
@@ -1221,6 +1271,9 @@ bool getFromNVS() {
     lnvs::getBool(h, "bootToApp", bootToApp);
     nvs_get_u8(h, "bootTimer", &bootTimer);
     lnvs::getBool(h, "DDLB", DDLB);
+    lnvs::getBool(h, "wifiAutoConnect", wifiAutoConnect);
+    lnvs::getBool(h, "matrixRain", matrixRain);
+    lnvs::getBool(h, "menuCarousel", menuCarousel);
     lnvs::getInt(h, "LauncherOnKey", LauncherOnKey);
     lnvs::getBool(h, "LauncherKeyLvl", LauncherKeyLvl);
     lnvs::getBool(h, "noDotFiles", noDotFiles);
@@ -1233,7 +1286,7 @@ bool getFromNVS() {
     nvs_get_u16(h, "odd_color", &odd_color);
     nvs_get_u16(h, "even_color", &even_color);
     lnvs::getBool(h, "dev_mode", dev_mode);
-    lnvs::getBool(h, "auto_connect", autoConnect);
+    lnvs::getBool(h, "autoConnect", autoConnect); // same key saveIntoNVS() writes
 #if defined(HEADLESS)
     // SD Pins
     nvs_get_i8(h, "miso", &_miso);

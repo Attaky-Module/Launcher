@@ -1,5 +1,6 @@
 #include "display.h"
 #include "app_registry.h"
+#include "attaky_logo.h"
 #include "cardkb2.h"
 #include "idf/idf_wifi.h"
 #include "idf/launcher_platform.h"
@@ -228,13 +229,159 @@ void TouchFooter2(uint16_t color) {
 }
 
 /***************************************************************************************
+** Function name: brandInkTouchesCell
+** Description:   True when the wordmark's XBM ink intersects the sprinkle
+**                character cell at (cx, cy). Only those cells are blanked in
+**                the sprinkle, so digits keep falling everywhere else — around
+**                the letters, in the inter-letter gaps and inside counters —
+**                and the logo reads as embedded in the digit field instead of
+**                sitting on an empty rectangular band.
+***************************************************************************************/
+static bool brandInkTouchesCell(int cx, int cy, int cellW, int cellH, int logoX, int logoY) {
+    int x0 = cx - logoX; // cell rect in logo-local coordinates
+    int y0 = cy - logoY;
+    int x1 = x0 + cellW;
+    int y1 = y0 + cellH;
+    if (x1 <= 0 || y1 <= 0 || x0 >= ATTAKY_LOGO_W || y0 >= ATTAKY_LOGO_H) return false;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > ATTAKY_LOGO_W) x1 = ATTAKY_LOGO_W;
+    if (y1 > ATTAKY_LOGO_H) y1 = ATTAKY_LOGO_H;
+    const int bytesPerRow = (ATTAKY_LOGO_W + 7) / 8;
+    for (int py = y0; py < y1; py++) {
+        const uint8_t *row = ATTAKY_LOGO_BITMAP + py * bytesPerRow;
+        for (int px = x0; px < x1; px++) {
+            if (row[px >> 3] & (1 << (px & 7))) return true;
+        }
+    }
+    return false;
+}
+
+/***************************************************************************************
+** Function name: drawMatrixRainFrame
+** Description:   One frame of the Matrix Rain boot animation (CFG "Matrix Rain").
+**                Columns of hex glyphs fall at individual speeds; every frame the
+**                cell behind the head is redrawn dimmer with a fresh glyph (the
+**                classic shimmer), the bright head advances and the tail cell is
+**                erased. Cells the wordmark's ink touches (same test as the static
+**                sprinkle, brandInkTouchesCell) and cells under the title are
+**                never written: the rain falls around the strokes, through the
+**                counters and gaps, and the brand block is never struck — so it
+**                never needs healing and cannot flicker on this canvasless panel.
+**                Self-throttled (~22 fps) because the boot gate calls
+**                initDisplay() much more often than that. Returns true on ticks
+**                that drew.
+***************************************************************************************/
+#if !defined(HEADLESS) && !defined(E_PAPER_DISPLAY)
+static bool
+drawMatrixRainFrame(int topMargin, int logoX, int logoY, int titleX, int titleY, int titleW, int titleH) {
+    static int cols = 0, rows = 0, cachedTop = -1, cachedLogoX = -2, cachedLogoY = -2;
+    static std::vector<int16_t> headY, speed, trail;
+    static std::vector<uint8_t> blocked; // cols * rows, 1 = never write this cell
+    static uint32_t lastFrame = 0;
+
+    const int cw = LW * _fp;
+    const int ch = LH * _fp;
+    if (cw < 4 || ch < 4) return true;
+    const int newCols = tftWidth / cw;
+    const int newRows = (tftHeight - topMargin) / ch;
+    if (newCols < 1 || newRows < 4) return true;
+
+    if (newCols != cols || newRows != rows || topMargin != cachedTop || logoX != cachedLogoX ||
+        logoY != cachedLogoY) {
+        cols = newCols;
+        rows = newRows;
+        cachedTop = topMargin;
+        cachedLogoX = logoX;
+        cachedLogoY = logoY;
+        headY.assign(cols, 0);
+        speed.assign(cols, 1);
+        trail.assign(cols, 8);
+        blocked.assign((size_t)cols * rows, 0);
+        if (logoX >= 0) {
+            for (int c = 0; c < cols; c++) {
+                for (int r = 0; r < rows; r++) {
+                    const int px = c * cw, py = topMargin + r * ch;
+                    const bool inTitle =
+                        px + cw > titleX && px < titleX + titleW && py + ch > titleY && py < titleY + titleH;
+                    if (inTitle || brandInkTouchesCell(px, py, cw, ch, logoX, logoY))
+                        blocked[(size_t)r * cols + c] = 1;
+                }
+            }
+        }
+        for (int c = 0; c < cols; c++) {
+            headY[c] = -(int16_t)launcherRandom(0, rows); // staggered spawn (one fall cycle)
+            speed[c] = 1 + (int16_t)launcherRandom(0, 3);
+            trail[c] = (int16_t)launcherRandom(rows * 3 / 10, rows * 6 / 10);
+        }
+    }
+    auto isBlocked = [&](int c, int y) { return blocked[(size_t)y * cols + c] != 0; };
+
+    uint32_t now = launcherMillis();
+    if (now - lastFrame < 45) return false; // throttled: the field is unchanged
+    lastFrame = now;
+
+    static constexpr const char *glyphs = "0123456789ABCDEF";
+    tft->setTextSize(_fp);
+    for (int c = 0; c < cols; c++) {
+        for (int s = 0; s < speed[c]; s++) {
+            int16_t y = headY[c];
+            if (y >= 0 && !isBlocked(c, y)) {
+                // redraw the previous head dimmer with a fresh glyph (the
+                // classic shimmer, one cell deep to keep the churn gentle)
+                tft->setTextColor(DARKGREY, BGCOLOR);
+                tft->setCursor(c * cw, topMargin + y * ch);
+                tft->print(glyphs[launcherRandom(0, 16)]);
+            }
+            // erase the tail cell that just fell out of the trail
+            int16_t ty = y - trail[c];
+            if (ty >= 0 && !isBlocked(c, ty)) tft->fillRect(c * cw, topMargin + ty * ch, cw, ch, BGCOLOR);
+            y++;
+            if (y >= rows) {
+                // the column ran out: wipe what is left of its trail and respawn
+                for (int16_t wy = y - trail[c] > 0 ? y - trail[c] : 0; wy < rows; wy++)
+                    if (!isBlocked(c, wy)) tft->fillRect(c * cw, topMargin + wy * ch, cw, ch, BGCOLOR);
+                y = -(int16_t)launcherRandom(0, rows * 55 / 100 + 1);
+                speed[c] = 1 + (int16_t)launcherRandom(0, 3);
+                trail[c] = (int16_t)launcherRandom(rows * 3 / 10, rows * 6 / 10);
+            }
+            headY[c] = y;
+            if (y >= 0 && !isBlocked(c, y)) {
+                tft->setTextColor(FGCOLOR, BGCOLOR);
+                tft->setCursor(c * cw, topMargin + y * ch);
+                tft->print(glyphs[launcherRandom(0, 16)]);
+            }
+        }
+    }
+    return true;
+}
+#endif // !HEADLESS && !E_PAPER_DISPLAY
+
+/***************************************************************************************
+** Function name: bootBrandHit
+** Description:   True when (x, y) falls on the boot splash brand block (the
+**                wordmark plus the "Launcher" title), using the same geometry
+**                initDisplay() paints it with. Panels too small for the block
+**                fall back to the stock centre ninth of the screen.
+***************************************************************************************/
+bool bootBrandHit(int x, int y) {
+    const int blockH = ATTAKY_LOGO_H + 6 + LH * 3;
+    const int logoY = (tftHeight - blockH) / 2;
+    const bool fits = tftWidth >= (ATTAKY_LOGO_W + 16) && tftHeight >= blockH + 40 && logoY > 10;
+    if (!fits) {
+        const int tx = tftWidth / 3, ty = tftHeight / 3;
+        return x > tx && x < tx * 2 && y > ty && y < ty * 2;
+    }
+    const int logoX = (tftWidth - ATTAKY_LOGO_W) / 2;
+    return x >= logoX && x < logoX + ATTAKY_LOGO_W && y >= logoY && y < logoY + blockH;
+}
+
+/***************************************************************************************
 ** Function name: BootScreen
 ** Description:   Start Display functions and display bootscreen
 ***************************************************************************************/
 void initDisplay(bool doAll) {
 #ifndef HEADLESS
-    static uint8_t _name = launcherRandom(0, 3);
-    String name = "@Pirata";
     String txt;
     int cor, _x, _y, show;
 
@@ -248,8 +395,6 @@ void initDisplay(bool doAll) {
 
 #endif
 
-    if (_name == 1) name = "u/bmorcelli";
-    else if (_name == 2) name = "gh/bmorcelli";
     tft->drawRoundRect(3, 3, tftWidth - 6, tftHeight - 6, 5, FGCOLOR);
 
     int matrixTopMargin = 10;
@@ -258,100 +403,151 @@ void initDisplay(bool doAll) {
     if (!bootAppShortcuts.empty()) matrixTopMargin = drawBootAppShortcuts(bootAppShortcuts) + 2;
 #endif
 
-    tft->setTextSize(_fp);
-    tft->setCursor(10, matrixTopMargin);
-    cor = 0;
-    show = launcherRandom(0, 40);
-    _x = tft->getCursorX();
-    _y = tft->getCursorY();
+    // Brand block geometry, computed once and shared with the painter below.
+    const int brandTitleH = LH * 3;
+    const int brandBlockH = ATTAKY_LOGO_H + 6 + brandTitleH;
+    const int brandLogoY = (tftHeight - brandBlockH) / 2;
+    const bool brandFits =
+        tftWidth >= (ATTAKY_LOGO_W + 16) && tftHeight >= brandBlockH + 40 && brandLogoY > matrixTopMargin;
+    // The sprinkle blanks only the cells the wordmark's ink actually touches
+    // (see brandInkTouchesCell): every other cell keeps receiving digits, so
+    // the logo sits embedded in the digit field. The ink cells are written as
+    // opaque spaces (an idempotent no-op on an already-BGCOLOR panel) and the
+    // painter below re-stamps the ink on top each pass — nothing is ever
+    // cleared and redrawn (no canvas -> a clear-and-redraw cycle would read
+    // as flicker; an untouched cell needs none).
+    const int brandLogoX = (tftWidth - ATTAKY_LOGO_W) / 2;
+    const String brandTitle = "Launcher";
+    const int brandTitleY = brandLogoY + ATTAKY_LOGO_H + 6;
 
-#if defined(E_PAPER_DISPLAY)
-    // On e-paper, printing one character at a time (doAll fills every cell) is far more
-    // draw calls than the panel needs — the per-character odd/even colour is not worth it
-    // here anyway, so accumulate each row and push it as a single string.
-    bool batchRow = doAll;
-    String rowBuffer;
-    int rowBufferY = _y;
-#endif
-
-    while (tft->getCursorY() < (tftHeight - (LH + 4))) {
-        cor = launcherRandom(0, 11);
+    // The brand block is stamped every pass of the static sprinkle, but with
+    // the rain only on ticks that drew (between ticks nothing touches it).
+    bool brandStamp = true;
+    // Title cell rect: neither the rain nor the sprinkle writes under it (the
+    // opaque title stamp would otherwise overpaint a fresh digit every pass).
+    tft->setTextSize(3);
+    const int titleW = tft->textWidth(brandTitle, 1);
+    const int titleX = (tftWidth - titleW) / 2;
+#if !defined(E_PAPER_DISPLAY)
+    if (matrixRain) {
+        brandStamp = drawMatrixRainFrame(
+            matrixTopMargin, brandFits ? brandLogoX : -1, brandLogoY, titleX, brandTitleY, titleW, brandTitleH
+        );
+    } else
+#endif // !E_PAPER_DISPLAY
+    // Static random-character sprinkle (stock upstream splash); only the
+    // wordmark's ink cells are held clean, everything else keeps falling.
+    {
         tft->setTextSize(_fp);
+        tft->setCursor(10, matrixTopMargin);
+        cor = 0;
         show = launcherRandom(0, 40);
-        if (show == 0 || doAll) {
-            if (cor == 10) {
-                txt = " ";
-            } else if (cor & 1) {
-                tft->setTextColor(odd_color, BGCOLOR);
-                txt = String(cor);
-            } else {
-                tft->setTextColor(even_color, BGCOLOR);
-                txt = String(cor);
-            }
+        _x = tft->getCursorX();
+        _y = tft->getCursorY();
 
-            if (_x >= (tftWidth - (LW * _fp + 4))) {
 #if defined(E_PAPER_DISPLAY)
-                if (batchRow && rowBuffer.length() > 0) {
-                    tft->setTextColor(FGCOLOR, BGCOLOR);
-                    tft->drawString(rowBuffer, 10, rowBufferY);
-                    rowBuffer = "";
+        // On e-paper, printing one character at a time (doAll fills every cell) is far more
+        // draw calls than the panel needs — the per-character odd/even colour is not worth it
+        // here anyway, so accumulate each row and push it as a single string.
+        bool batchRow = doAll;
+        String rowBuffer;
+        int rowBufferY = _y;
+#endif
+
+        while (tft->getCursorY() < (tftHeight - (LH + 4))) {
+            cor = launcherRandom(0, 11);
+            tft->setTextSize(_fp);
+            show = launcherRandom(0, 40);
+            if (show == 0 || doAll) {
+                if (cor == 10) {
+                    txt = " ";
+                } else if (cor & 1) {
+                    tft->setTextColor(odd_color, BGCOLOR);
+                    txt = String(cor);
+                } else {
+                    tft->setTextColor(even_color, BGCOLOR);
+                    txt = String(cor);
                 }
-#endif
-                _x = 10;
-                _y += LH * _fp;
+
+                if (_x >= (tftWidth - (LW * _fp + 4))) {
 #if defined(E_PAPER_DISPLAY)
-                rowBufferY = _y;
+                    if (batchRow && rowBuffer.length() > 0) {
+                        tft->setTextColor(FGCOLOR, BGCOLOR);
+                        tft->drawString(rowBuffer, 10, rowBufferY);
+                        rowBuffer = "";
+                    }
 #endif
-            } else if (_x < 10) {
-                _x = 10;
-            }
-            if (_y >= (tftHeight - (LH * _fp + LH * _fp / 2))) break;
-            tft->setCursor(_x, _y);
-            if (_y > (tftHeight - (LH * _fm + LH * _fp / 2)) &&
-                _x >= (tftWidth - ((LW * _fp + 4) + LW * _fp * name.length()))) {
+                    _x = 10;
+                    _y += LH * _fp;
 #if defined(E_PAPER_DISPLAY)
-                if (batchRow) rowBuffer += name;
+                    rowBufferY = _y;
+#endif
+                } else if (_x < 10) {
+                    _x = 10;
+                }
+                if (_y >= (tftHeight - (LH * _fp + LH * _fp / 2))) break;
+                // Never write a cell the wordmark's ink touches or the title
+                // covers: an opaque glyph (even a space) there wipes the
+                // letter pixels until the next stamp, which reads as drops
+                // hitting the logo. The e-paper row buffer still gets a space
+                // to keep its columns aligned (it is drawn before the stamp).
+                const bool brandCell =
+                    brandFits && ((_x + LW * _fp > titleX && _x < titleX + titleW &&
+                                   _y + LH * _fp > brandTitleY && _y < brandTitleY + brandTitleH) ||
+                                  brandInkTouchesCell(_x, _y, LW * _fp, LH * _fp, brandLogoX, brandLogoY));
+                tft->setCursor(_x, _y);
+#if defined(E_PAPER_DISPLAY)
+                if (batchRow) rowBuffer += brandCell ? String(" ") : txt;
                 else
 #endif
-                {
-                    tft->setTextColor(FGCOLOR);
-                    tft->print(name);
-                }
-                _x += LW * _fp * name.length();
-            } else {
-#if defined(E_PAPER_DISPLAY)
-                if (batchRow) rowBuffer += txt;
-                else
-#endif
+                    if (!brandCell)
                     tft->print(txt);
                 _x += LW * _fp;
-            }
-        } else {
-            if (_y > (tftHeight - (LH * _fm + LH * _fp / 2)) &&
-                _x >= (tftWidth - ((LW * _fp + 4) + LW * _fp * name.length())))
-                _x += LW * _fp * name.length();
-            else _x += LW * _fp;
+            } else {
+                _x += LW * _fp;
 
-            if (_x >= (tftWidth - (LW * _fp + 4))) {
-                _x = 10;
-                _y += LH * _fp;
-                ALIVIATE_TASK;
+                if (_x >= (tftWidth - (LW * _fp + 4))) {
+                    _x = 10;
+                    _y += LH * _fp;
+                    ALIVIATE_TASK;
+                }
             }
+            tft->setCursor(_x, _y);
         }
-        tft->setCursor(_x, _y);
-    }
 #if defined(E_PAPER_DISPLAY)
-    if (batchRow && rowBuffer.length() > 0) {
-        tft->setTextColor(FGCOLOR, BGCOLOR);
-        tft->drawString(rowBuffer, 10, rowBufferY);
-    }
+        if (batchRow && rowBuffer.length() > 0) {
+            tft->setTextColor(FGCOLOR, BGCOLOR);
+            tft->drawString(rowBuffer, 10, rowBufferY);
+        }
 #endif
+    } // end of the !matrixRain sprinkle block
     tft->setTextSize(_fg);
 
-    const String title = "Launcher";
-    const int32_t titleX = (tftWidth - tft->textWidth(title, 1)) / 2;
-
-    drawOutlinedText(title, titleX, tftHeight / 2 - 10, FGCOLOR, BGCOLOR, 3);
+    // Attaky brand block: the wordmark in the UI colour stacked above the
+    // "Launcher" title, both centered on the panel as one unit. Panels too
+    // small for the block fall back to the plain outlined title.
+    {
+        const String &title = brandTitle;
+        if (brandFits) {
+            // Neither the sprinkle nor the rain ever writes an ink cell or a
+            // title cell, so the block is stamped over a settled field and
+            // stays put: drawXBitmap writes only the letter pixels and the
+            // title cells carry their own opaque background — nothing to
+            // clear, nothing to flicker. The idempotent re-stamp is invisible
+            // and self-healing; with the rain it runs only on ticks that drew.
+            if (brandStamp) {
+                tft->drawXBitmap(
+                    brandLogoX, brandLogoY, ATTAKY_LOGO_BITMAP, ATTAKY_LOGO_W, ATTAKY_LOGO_H, FGCOLOR
+                );
+                tft->setTextSize(3);
+                tft->setTextColor(FGCOLOR, BGCOLOR);
+                tft->drawCentreString(title, tftWidth / 2, brandTitleY, 1);
+            }
+        } else {
+            const int32_t titleX = (tftWidth - tft->textWidth(title, 1)) / 2;
+            drawOutlinedText(title, titleX, tftHeight / 2 - 10, FGCOLOR, BGCOLOR, 3);
+        }
+    }
 
     tft->setTextSize(_fg);
     tft->setTextColor(FGCOLOR);
@@ -968,6 +1164,145 @@ Opt_Coord drawOptions(
     return coord;
 }
 /***************************************************************************************
+** Function name: drawMainMenuCarousel
+** Description:   Carousel main-menu layout (CFG "Carousel main menu"): the
+**                selected tile is large and sits dead-centre in the content
+**                band between the version line and the description, with
+**                its neighbours (wrap-around) as small squares to the
+**                sides. Prev/Next rotate the carousel; only the three
+**                visible tiles get touch coords. Returns false when the
+**                panel is too small for the ring, so the caller can fall
+**                back to the fixed grid.
+**                The three slot rects never move, so a rotation repaints no
+**                area to BGCOLOR: labels are written as fixed-width opaque
+**                strings that overwrite the previous one in place, and a
+**                tile body / outline is refilled only when its colour or
+**                text size changes. The band is cleared only on a full
+**                redraw (the panel has no canvas: clear-then-draw flickers).
+***************************************************************************************/
+static String carouselLabel(const String &name, int maxChars) {
+    String label = name;
+    if (maxChars < 1) maxChars = 1;
+    if (static_cast<int>(label.length()) > maxChars) label = label.substring(0, maxChars);
+    const int pad = maxChars - label.length();
+    String out;
+    for (int k = 0; k < pad / 2; k++) out += ' ';
+    out += label;
+    for (int k = 0; k < pad - pad / 2; k++) out += ' ';
+    return out;
+}
+
+static bool drawMainMenuCarousel(std::vector<MenuOptions> &opt, int index, bool fullRedraw) {
+    const int n = opt.size();
+    if (n < 3) return false; // the ring needs a centre plus two distinct neighbours
+
+    const int topBand = 6 + 6 + _fp * LH + 8;             // version line, as in the grid
+    const int descBand = 6 + LH * _fp;                    // description line (shared tail)
+    const int areaH = tftHeight - topBand - descBand - 4; // touch footer ~4px
+    if (areaH < 60) return false;
+
+    const int cw = tftWidth * 46 / 100; // centre (selected) tile
+    const int ch = areaH * 78 / 100;    // hugs the top edge, with room to breathe below
+    const int sw = tftWidth * 19 / 100; // side (neighbour) tiles
+    const int sh = sw;                  // squares — rectangles read as cluttered
+    const int centreX = (tftWidth - cw) / 2;
+    const int sideRoom = centreX; // space available on each side of the centre tile
+    if (sw + 4 > sideRoom) return false;
+
+    const int cy = topBand + (areaH - ch) / 2; // dead-centre of the content band
+    const int sy = cy + (ch - sh) / 2;
+    const int slx = (sideRoom - sw) / 2;
+    const int srx = tftWidth - slx - sw;
+
+    auto wrap = [&](int offset) -> int {
+        int i = (index + offset) % n;
+        if (i < 0) i += n;
+        return i;
+    };
+
+    const int items[3] = {wrap(-1), index, wrap(1)};
+    const int xs[3] = {slx, centreX, srx};
+    const int ys[3] = {sy, cy, sy};
+    const int ws[3] = {sw, cw, sw};
+    const int hs[3] = {sh, ch, sh};
+
+    // Per-slot paint state: what colour / text size the tile body was last
+    // filled with. Reset on a full redraw so everything is painted once.
+    static uint16_t lastColor[3];
+    static int lastSize[3] = {-1, -1, -1};
+    if (fullRedraw) {
+        tft->fillRect(0, topBand - 2, tftWidth, areaH + 4, BGCOLOR);
+        // The selected tile's drop shadow never moves: paint it once here,
+        // never again on a rotation (it would overpaint the tile body).
+        tft->fillRoundRect(centreX + 6, cy + 6, cw - 6, ch - 6, 5, DARKGREY);
+        for (int k = 0; k < 3; k++) lastSize[k] = -1;
+    }
+
+    // Same text sizing the grid path derives per call (its maxIconTextSize is local)
+    const int maxIconTextSize = tftHeight <= 135 ? _fm : _fg;
+    for (int slot = 0; slot < 3; slot++) {
+        ALIVIATE_TASK;
+        const int i = items[slot];
+        const int x = xs[slot], y = ys[slot], w = ws[slot], h = hs[slot];
+        opt[i].x = x;
+        opt[i].y = y;
+        opt[i].w = w;
+        opt[i].h = h;
+
+#if defined(STICKY_MONOCHROME)
+        uint16_t itemColor = BLACK;
+        uint16_t selectedColor = BLACK;
+#else
+        uint16_t itemColor = opt[i].active ? opt[i].color : DARKGREY;
+        uint16_t selectedColor = opt[i].active ? opt[i].color : LIGHTGREY;
+#endif
+        int f_size = maxIconTextSize;
+        const int textLimit = w - 10;
+        tft->setTextSize(f_size);
+        if (static_cast<int>(opt[i].name.length()) * LW * f_size > textLimit && f_size > _fm) {
+            f_size = _fm;
+            tft->setTextSize(f_size);
+        }
+        if (static_cast<int>(opt[i].name.length()) * LW * f_size > textLimit && f_size > _fp) {
+            f_size = _fp;
+            tft->setTextSize(f_size);
+        }
+
+        const uint16_t bodyColor = slot == 1 ? selectedColor : itemColor;
+        const bool repaintBody = lastSize[slot] != f_size || lastColor[slot] != bodyColor;
+        lastSize[slot] = f_size;
+        lastColor[slot] = bodyColor;
+        if (slot == 1) {
+            // Selected tile: same visual language as the grid's selected icon
+            const int innerW = w - 6;
+            if (repaintBody) tft->fillRoundRect(x, y, innerW, h - 6, 5, selectedColor);
+            tft->setTextColor(BGCOLOR, selectedColor);
+            tft->drawCentreString(
+                carouselLabel(opt[i].name, (innerW - 10) / (LW * f_size)),
+                x + innerW / 2,
+                y + (h - 6) / 2 - LH * f_size / 2,
+                1
+            );
+        } else {
+            // Neighbour tiles: outline style like the grid's non-selected icons
+            if (repaintBody) {
+                tft->fillRoundRect(x + 2, y + 2, w - 4, h - 4, 5, BGCOLOR);
+                tft->drawRoundRect(x, y, w, h, 5, itemColor);
+                tft->drawRoundRect(x + 1, y + 1, w - 2, h - 2, 5, itemColor);
+            }
+            tft->setTextColor(itemColor, BGCOLOR);
+            tft->drawCentreString(
+                carouselLabel(opt[i].name, textLimit / (LW * f_size)),
+                x + w / 2,
+                y + h / 2 - LH * f_size / 2,
+                1
+            );
+        }
+    }
+    return true;
+}
+
+/***************************************************************************************
 ** Function name: drawMainMenu
 ** Description:   Função para desenhar e mostrar o menu principal
 ***************************************************************************************/
@@ -992,8 +1327,9 @@ void drawMainMenu(std::vector<MenuOptions> &opt, int index, bool forceFullRedraw
 
     int maxIconTextSize = tftHeight <= 135 ? _fm : _fg;
 
-    // The carousel (compact one-line) layout reassigns every slot's item on each move, so it
-    // always needs a full repaint; the fixed grid can be updated incrementally.
+    // The compact one-line ring reassigns every slot's item on each move, so it
+    // always needs a full repaint; the fixed grid and the "Carousel main menu"
+    // CFG layout (fixed slot rects, in-place opaque relabel) update incrementally.
     bool fullRedraw =
         forceFullRedraw || compactOneLine || lastIndex < 0 || lastIndex >= static_cast<int>(size);
     int prevIndex = lastIndex;
@@ -1001,99 +1337,111 @@ void drawMainMenu(std::vector<MenuOptions> &opt, int index, bool forceFullRedraw
 
     for (int i = 0; i < size; ++i) opt[i].resetCoords();
 
-    for (int slot = 0; slot < visibleItems; ++slot) {
-        ALIVIATE_TASK;
-        int i = slot;
-        if (compactOneLine && size > cols) {
-            int centerSlot = cols / 2;
-            i = (index + slot - centerSlot + size) % size;
-        }
+    // Carousel layout (CFG "Carousel main menu"): selected tile centered and
+    // enlarged, neighbours smaller to the sides. Falls back to the fixed grid
+    // when the carousel renderer says the panel cannot fit the ring.
+    if (!(menuCarousel && !compactOneLine && drawMainMenuCarousel(opt, index, fullRedraw))) {
+        for (int slot = 0; slot < visibleItems; ++slot) {
+            ALIVIATE_TASK;
+            int i = slot;
+            if (compactOneLine && size > cols) {
+                int centerSlot = cols / 2;
+                i = (index + slot - centerSlot + size) % size;
+            }
 
-        int col = slot % cols;
-        int row = compactOneLine ? 0 : slot / cols;
-        int y = (6 + 6 + _fp * LH + 8) + row * h;
-        int xOffset = 0;
+            int col = slot % cols;
+            int row = compactOneLine ? 0 : slot / cols;
+            int y = (6 + 6 + _fp * LH + 8) + row * h;
+            int xOffset = 0;
 
-        // Última linha incompleta: centralizar
-        if (!compactOneLine && row == rows - 1 && (size % cols) != 0 && (size % cols) < cols) {
-            int itemsInLastRow = size % cols;
-            int totalWidthUsed = itemsInLastRow * w;
-            xOffset = ((tftWidth - 16) - totalWidthUsed) / 2;
-        }
+            // Última linha incompleta: centralizar
+            if (!compactOneLine && row == rows - 1 && (size % cols) != 0 && (size % cols) < cols) {
+                int itemsInLastRow = size % cols;
+                int totalWidthUsed = itemsInLastRow * w;
+                xOffset = ((tftWidth - 16) - totalWidthUsed) / 2;
+            }
 
-        int x = 8 + xOffset + col * w;
+            int x = 8 + xOffset + col * w;
 
-        opt[i].x = x;
-        opt[i].y = y;
-        opt[i].w = w;
-        opt[i].h = h;
-        // Serial.printf("Menu Name: %s, x=%d, y=%d, w=%d, h=%d\n", opt[i].name, opt[i].x, opt[i].y, opt[i].w,
-        // opt[i].h); // Debug purpose
+            opt[i].x = x;
+            opt[i].y = y;
+            opt[i].w = w;
+            opt[i].h = h;
+            // Serial.printf("Menu Name: %s, x=%d, y=%d, w=%d, h=%d\n", opt[i].name, opt[i].x, opt[i].y,
+            // opt[i].w, opt[i].h); // Debug purpose
 
-        if (!fullRedraw && i != index && i != prevIndex) continue;
+            if (!fullRedraw && i != index && i != prevIndex) continue;
 
 #if defined(STICKY_MONOCHROME)
-        uint16_t itemColor = BLACK;
-        uint16_t selectedColor = BLACK;
+            uint16_t itemColor = BLACK;
+            uint16_t selectedColor = BLACK;
 #else
-        uint16_t itemColor = opt[i].active ? opt[i].color : DARKGREY;
-        uint16_t selectedColor = opt[i].active ? opt[i].color : LIGHTGREY;
+            uint16_t itemColor = opt[i].active ? opt[i].color : DARKGREY;
+            uint16_t selectedColor = opt[i].active ? opt[i].color : LIGHTGREY;
 #endif
-        int f_size = maxIconTextSize;
-        const int textLimit = w - 10;
-        tft->setTextSize(f_size);
-        if (static_cast<int>(opt[i].name.length()) * LW * f_size > textLimit && f_size > _fm) {
-            f_size = _fm;
+            int f_size = maxIconTextSize;
+            const int textLimit = w - 10;
             tft->setTextSize(f_size);
-        }
-        if (static_cast<int>(opt[i].name.length()) * LW * f_size > textLimit && f_size > _fp) {
-            f_size = _fp;
-            tft->setTextSize(f_size);
-        }
-
-        if (i == index) {
-            // Selected item
-            tft->fillRoundRect(x + 6, y + 6, w - 6, h - 6, 5, DARKGREY);
-            tft->fillRoundRect(x, y, w - 6, h - 6, 5, selectedColor);
-            tft->setTextColor(BGCOLOR, selectedColor);
-            // Draw text in the center of the icon
-            tft->drawCentreString(opt[i].name, x + (w - 6) / 2, y + (h - 6) / 2 - LH * f_size / 2, 1);
-        } else {
-            int drawX = x;
-            int drawY = y;
-            int drawW = w;
-            int drawH = h;
-            if (compactOneLine) {
-                int insetY = h > 20 ? 4 : 2;
-                tft->fillRoundRect(x, y, w, h, 5, BGCOLOR);
-                drawY += insetY;
-                drawH -= 2 * insetY;
-                if (drawH < 8) {
-                    drawY = y;
-                    drawH = h;
-                }
+            if (static_cast<int>(opt[i].name.length()) * LW * f_size > textLimit && f_size > _fm) {
+                f_size = _fm;
+                tft->setTextSize(f_size);
             }
-            // Clear residue from previous selected state: top-left (button) and bottom-right (shadow)
-            tft->fillRect(x, y, 4, 4, BGCOLOR);
-            tft->fillRect(x + w - 4, y + h - 4, 4, 4, BGCOLOR);
-            // Non-selected item
-            tft->drawRoundRect(drawX, drawY, drawW, drawH, 5, BGCOLOR);
-            tft->drawRoundRect(drawX + 1, drawY + 1, drawW - 2, drawH - 2, 5, BGCOLOR);
-            tft->drawRoundRect(drawX + 2, drawY + 2, drawW - 4, drawH - 4, 5, BGCOLOR);
-            tft->fillRoundRect(drawX + 3, drawY + 3, drawW - 6, drawH - 6, 5, BGCOLOR);
-            tft->drawRoundRect(drawX + 3, drawY + 3, drawW - 6, drawH - 6, 5, itemColor);
-            tft->setTextColor(itemColor, BGCOLOR);
-            // Draw text in the center of the icon
-            tft->drawCentreString(opt[i].name, drawX + drawW / 2, drawY + drawH / 2 - LH * f_size / 2, 1);
+            if (static_cast<int>(opt[i].name.length()) * LW * f_size > textLimit && f_size > _fp) {
+                f_size = _fp;
+                tft->setTextSize(f_size);
+            }
+
+            if (i == index) {
+                // Selected item
+                tft->fillRoundRect(x + 6, y + 6, w - 6, h - 6, 5, DARKGREY);
+                tft->fillRoundRect(x, y, w - 6, h - 6, 5, selectedColor);
+                tft->setTextColor(BGCOLOR, selectedColor);
+                // Draw text in the center of the icon
+                tft->drawCentreString(opt[i].name, x + (w - 6) / 2, y + (h - 6) / 2 - LH * f_size / 2, 1);
+            } else {
+                int drawX = x;
+                int drawY = y;
+                int drawW = w;
+                int drawH = h;
+                if (compactOneLine) {
+                    int insetY = h > 20 ? 4 : 2;
+                    tft->fillRoundRect(x, y, w, h, 5, BGCOLOR);
+                    drawY += insetY;
+                    drawH -= 2 * insetY;
+                    if (drawH < 8) {
+                        drawY = y;
+                        drawH = h;
+                    }
+                }
+                // Clear residue from previous selected state: top-left (button) and bottom-right (shadow)
+                tft->fillRect(x, y, 4, 4, BGCOLOR);
+                tft->fillRect(x + w - 4, y + h - 4, 4, 4, BGCOLOR);
+                // Non-selected item
+                tft->drawRoundRect(drawX, drawY, drawW, drawH, 5, BGCOLOR);
+                tft->drawRoundRect(drawX + 1, drawY + 1, drawW - 2, drawH - 2, 5, BGCOLOR);
+                tft->drawRoundRect(drawX + 2, drawY + 2, drawW - 4, drawH - 4, 5, BGCOLOR);
+                tft->fillRoundRect(drawX + 3, drawY + 3, drawW - 6, drawH - 6, 5, BGCOLOR);
+                tft->drawRoundRect(drawX + 3, drawY + 3, drawW - 6, drawH - 6, 5, itemColor);
+                tft->setTextColor(itemColor, BGCOLOR);
+                // Draw text in the center of the icon
+                tft->drawCentreString(opt[i].name, drawX + drawW / 2, drawY + drawH / 2 - LH * f_size / 2, 1);
+            }
+            // tft->drawRect(opt[i].x,opt[i].y,opt[i].w,opt[i].h,BLUE); // debug purpose
         }
-        // tft->drawRect(opt[i].x,opt[i].y,opt[i].w,opt[i].h,BLUE); // debug purpose
-    }
+    } // end of the fixed-grid slot loop (skipped when the carousel drew)
 
     tft->setTextSize(_fp);
     tft->setTextColor(FGCOLOR, BGCOLOR);
-    // Draw the description of the selected item (always changes with the selection)
-    tft->fillRect(10, tftHeight - (6 + LH * _fp), tftWidth - 20, LH * _fp, BGCOLOR);
-    tft->drawCentreString(opt[index].text, tftWidth / 2, tftHeight - (6 + LH * _fp), 1);
+    // Draw the description of the selected item (always changes with the
+    // selection) as a fixed-width opaque string: it overwrites the previous
+    // one in place, no clear-then-draw blink on the canvasless panels.
+    if (fullRedraw) tft->fillRect(10, tftHeight - (6 + LH * _fp), tftWidth - 20, LH * _fp, BGCOLOR);
+    tft->drawCentreString(
+        carouselLabel(opt[index].text, (tftWidth - 20) / (LW * _fp)),
+        tftWidth / 2,
+        tftHeight - (6 + LH * _fp),
+        1
+    );
     if (fullRedraw) {
         // Draw Launcher version and battery value
         // Short panels have no room for the version next to the battery gauge.
@@ -1224,7 +1572,8 @@ void drawWifiStatus(bool hasBattery) {
     int u = size / 4;
     if (u < 1) u = 1;
     const int gap = 4;
-    int batteryLeft = tftWidth - 5 - (LW * _fp * 4 * hasBattery + 40) - RES;
+    (void)hasBattery; // the gauge no longer carries a percentage beside it
+    int batteryLeft = tftWidth - 5 - 40 - RES;
     int cx = batteryLeft - gap - 3 * u;
     int by = 7 + (_fp * LH + 9) / 2 + u;
     int dot = u < 2 ? 2 : u;
@@ -1245,22 +1594,24 @@ void drawWifiStatus(bool hasBattery) {
 
 void drawBatteryStatus(uint8_t bat, bool charging) {
     tft->drawRoundRect(tftWidth - 42 - RES, 7, 34, _fp * LH + 9, 2, FGCOLOR);
-    tft->setTextSize(_fp);
-    tft->setTextColor(FGCOLOR, BGCOLOR);
-    // Excludes the Marauder Mini and anything else that short: no room for a
-    // percentage beside the gauge.
-    if (panelHeight() > 140) tft->drawRightString("  " + String(bat) + "%", tftWidth - 45 - RES, 12, 1);
-    tft->fillRoundRect(tftWidth - 40 - RES, 9, 30, _fp * LH + 5, 2, BGCOLOR);
-    tft->fillRoundRect(tftWidth - 40 - RES, 9, 30 * bat / 100, _fp * LH + 5, 2, FGCOLOR);
-    tft->drawLine(tftWidth - 30 - RES, 9, tftWidth - 30 - RES, 9 + _fp * LH + 6, BGCOLOR);
-    tft->drawLine(tftWidth - 20 - RES, 9, tftWidth - 20 - RES, 9 + _fp * LH + 6, BGCOLOR);
+    // Four discrete cells (no percentage text): 1-25% lights one cell,
+    // 26-50% two, and so on. Every cell and gap is painted in its final
+    // colour on each call -- no clear-then-fill pass, so a level change
+    // never blinks on the canvasless panels. 4 x 6px cells + 3 x 2px gaps
+    // fill the 30px interior exactly.
+    const int x0 = tftWidth - 40 - RES, cellH = _fp * LH + 5;
+    const int lit = bat == 0 ? 0 : (bat >= 100 ? 4 : (bat + 24) / 25);
+    for (int i = 0; i < 4; i++) {
+        tft->fillRect(x0 + i * 8, 9, 6, cellH, i < lit ? FGCOLOR : BGCOLOR);
+        if (i < 3) tft->fillRect(x0 + i * 8 + 6, 9, 2, cellH, BGCOLOR);
+    }
     if (!charging) return;
     // Lightning bolt centred on the gauge. Its body takes the opposite colour of the bar
     // under the centre and a halo in the other colour outlines it over the rest of the bar.
     const int cx = tftWidth - 25 - RES;
     const int t = 10, b = 12 + _fp * LH, cy = (t + b) / 2;
     const int u = (_fp * LH + 5) / 5;
-    const bool full = bat > 50;
+    const bool full = lit > 2; // both centre cells lit
     const uint16_t halo = full ? FGCOLOR : BGCOLOR;
     const uint16_t body = full ? BGCOLOR : FGCOLOR;
     const int8_t offs[][2] = {
