@@ -360,33 +360,47 @@ drawMatrixRainFrame(int topMargin, int logoX, int logoY, int titleX, int titleY,
 /***************************************************************************************
 ** Function name: drawRocketFrame
 ** Description:   One frame of the Rocket boot animation (CFG "Boot Animation").
-**                A small rocket crosses the splash in the background: it launches
-**                from the left edge on a random lane, climbs or dives gently while
-**                it crosses to the right edge, burns an animated flame and leaves
+**                A cartoon rocket (white body, red nose and fins, round blue window)
+**                shoots from the bottom-left corner of the splash to the top-right
+**                corner, drawn pointing right in a 22x13 grid and rotated 45 degrees.
+**                It has a flickering yellow/orange jet from the tail and leaves
 **                fading sparks behind. After it leaves the screen it waits a moment
 **                and launches again. Like the rain, nothing is drawn or erased on
 **                the wordmark's ink cells or under the title, so the brand block
-**                stays clean. Self-throttled (~30 fps) because the boot gate calls
-**                initDisplay() much more often than that. Returns true on ticks that
-**                drew.
+**                stays clean (the rocket passes behind it). Self-throttled (~30 fps)
+**                because the boot gate calls initDisplay() much more often than that.
+**                Returns true on ticks that drew.
 ***************************************************************************************/
 #if !defined(HEADLESS) && !defined(E_PAPER_DISPLAY)
 static bool
 drawRocketFrame(int topMargin, int logoX, int logoY, int titleX, int titleY, int titleW, int titleH) {
+    // Cartoon rocket pointing right. '#' = red outline / nose / fins, 'W' = white
+    // body, 'o' = window rim, 'b' = blue window glass, '.' = transparent.
     static const char *shape[] = {
-        "....#####......",
-        "..#########....",
-        ".###########...",
-        "####oo#######..",
-        "####oo########.",
-        "####oo#######..",
-        ".###########...",
-        "..#########....",
-        "....#####......",
+        "....#####.............",
+        "...#######............",
+        "...#################..",
+        "..##WWWWWWWWWWWWWW#...",
+        "..##WWWWWooWWWWWWWW#..",
+        "..##WWWWobboWWWWWWWW#.",
+        "..##WWWWobboWWWWWWWWW#",
+        "..##WWWWobboWWWWWWWWW#",
+        "..##WWWWobboWWWWWWWW#.",
+        "..##WWWWWooWWWWWWW#...",
+        "...#################..",
+        "...#######............",
+        "....#####.............",
     };
-    static constexpr int kRW = 15;
-    static constexpr int kRH = 9;
+    static constexpr int kSrcW = 22;
+    static constexpr int kSrcH = 13;
+    static constexpr int kBox = 29;  // side of the rotated sprite box
+    static constexpr int kTailX = 8; // tail anchor inside the rotated box
+    static constexpr int kTailY = 20;
 
+    struct Run {
+        int8_t dx, dy, len;
+        uint8_t type; // 0 = outline / nose / fins (FGCOLOR), 1 = body (white), 2 = window (sky blue)
+    };
     struct Rect {
         int16_t x, y, w, h;
     };
@@ -395,16 +409,61 @@ drawRocketFrame(int topMargin, int logoX, int logoY, int titleX, int titleY, int
         int8_t life;
     };
 
+    // Rotate the sprite once: the rocket points up-right, about 45 degrees.
+    static std::vector<Run> runs;
+    static bool runsBuilt = false;
+    if (!runsBuilt) {
+        runsBuilt = true;
+        const float c45 = 0.70710678f;
+        const float cu = (kSrcW - 1) / 2.0f, cv = (kSrcH - 1) / 2.0f;
+        const float half = (kBox - 1) / 2.0f;
+        for (int dy = 0; dy < kBox; dy++) {
+            int runStart = -1, runLen = 0, runType = -1;
+            auto flush = [&]() {
+                if (runLen > 0)
+                    runs.push_back({(int8_t)runStart, (int8_t)dy, (int8_t)runLen, (uint8_t)runType});
+                runStart = -1;
+                runLen = 0;
+                runType = -1;
+            };
+            for (int dx = 0; dx < kBox; dx++) {
+                const float xp = dx - half, yp = dy - half;
+                // inverse of the 45 degree rotation: back to the unrotated sprite grid
+                const float u = cu + c45 * (xp - yp);
+                const float v = cv + c45 * (xp + yp);
+                const int iu = (int)(u + 0.5f), iv = (int)(v + 0.5f);
+                int type = -1;
+                if (iu >= 0 && iu < kSrcW && iv >= 0 && iv < kSrcH) {
+                    const char ch = shape[iv][iu];
+                    if (ch == '#' || ch == 'o') type = 0;
+                    else if (ch == 'W') type = 1;
+                    else if (ch == 'b') type = 2;
+                }
+                if (type == runType && type >= 0) {
+                    runLen++;
+                } else {
+                    flush();
+                    if (type >= 0) {
+                        runStart = dx;
+                        runLen = 1;
+                        runType = type;
+                    }
+                }
+            }
+            flush();
+        }
+    }
+
     static std::vector<Rect> prev; // rects drawn on the last frame (wiped first)
     static std::vector<Spark> sparks;
-    static float rx = 0, ry = 0, vx = 3.5f, vy = -0.8f;
+    static float rx = 0, ry = 0, vx = 3.5f, vy = -4.4f;
     static bool active = false;
     static int waitFrames = 0;
     static uint32_t lastFrame = 0;
     static int cachedW = -1, cachedH = -1, cachedTop = -2, cachedLogoX = -3, cachedLogoY = -3;
     static bool cachedFits = false;
 
-    if (tftWidth < kRW + 24 || tftHeight < kRH + 30) return true;
+    if (tftWidth < kBox + 16 || tftHeight < kBox + 16) return true;
 
     if (tftWidth != cachedW || tftHeight != cachedH || topMargin != cachedTop || logoX != cachedLogoX ||
         logoY != cachedLogoY || (logoX >= 0) != cachedFits) {
@@ -426,7 +485,7 @@ drawRocketFrame(int topMargin, int logoX, int logoY, int titleX, int titleY, int
 
     // A rect is free when it lies on the panel and misses the title and the wordmark ink.
     auto isFree = [&](int x, int y, int w, int h) {
-        if (x >= tftWidth || y >= tftHeight || x + w <= 0 || y + h <= topMargin) return false;
+        if (x >= tftWidth || y >= tftHeight || x + w <= 0 || y + h <= 0) return false;
         if (logoX >= 0) {
             if (x < titleX + titleW && x + w > titleX && y < titleY + titleH && y + h > titleY) return false;
             if (brandInkTouchesCell(x, y, w, h, logoX, logoY)) return false;
@@ -444,20 +503,16 @@ drawRocketFrame(int topMargin, int logoX, int logoY, int titleX, int titleY, int
     }
     prev.clear();
 
-    // 2. Launch or advance the rocket.
+    // 2. Launch or advance the rocket: bottom-left corner to top-right corner.
     if (!active) {
         if (--waitFrames <= 0) {
             active = true;
-            rx = -(float)kRW - 2;
-            const bool climb = launcherRandom(0, 2) == 0;
-            vx = 3.0f + (float)launcherRandom(0, 14) / 10.0f; // 3.0 .. 4.3 px per frame
-            vy = ((float)launcherRandom(4, 10) / 10.0f) * (climb ? -1.0f : 1.0f);
-            const int lo = topMargin + 6;
-            const int hi = tftHeight - kRH - 8;
-            if (hi > lo)
-                ry = climb ? (float)launcherRandom(lo + (hi - lo) * 2 / 5, hi)
-                           : (float)launcherRandom(lo, lo + (hi - lo) * 3 / 5);
-            else ry = (float)lo;
+            vx = 3.2f + (float)launcherRandom(0, 10) / 10.0f; // 3.2 .. 4.1 px per frame
+            const float slope =
+                -((float)tftHeight + 2.0f * kBox) / ((float)tftWidth + 2.0f * kBox); // corner to corner
+            vy = vx * slope;
+            rx = -(float)kBox + (float)launcherRandom(0, 14) - 6;
+            ry = (float)tftHeight - 2 + (float)launcherRandom(0, 10);
             sparks.clear();
         } else {
             return drew;
@@ -466,66 +521,51 @@ drawRocketFrame(int topMargin, int logoX, int logoY, int titleX, int titleY, int
     if (active) {
         rx += vx;
         ry += vy;
-        if (ry < (float)(topMargin + 2)) {
-            ry = (float)(topMargin + 2);
-            vy = -vy;
-        }
-        if (ry > (float)(tftHeight - kRH - 3)) {
-            ry = (float)(tftHeight - kRH - 3);
-            vy = -vy;
-        }
-        if (rx > (float)(tftWidth + 3)) {
+        if (rx > (float)tftWidth + 2 || ry < -(float)kBox - 2) {
             active = false;
-            waitFrames = launcherRandom(24, 80); // 0.8 .. 2.6 s between passes
+            waitFrames = launcherRandom(20, 60); // 0.7 .. 2 s between passes
         }
     }
 
     if (active) {
-        const int ix = (int)(rx + 0.5f), iy = (int)(ry + 0.5f);
+        const int ix = (int)rx, iy = (int)ry;
         auto put = [&](int x, int y, int w, int h, uint16_t c) {
             if (!isFree(x, y, w, h)) return;
             tft->fillRect(x, y, w, h, c);
             prev.push_back({(int16_t)x, (int16_t)y, (int16_t)w, (int16_t)h});
         };
-        // flame behind the tail (left of the sprite), wobbling each frame
-        const int flame = 2 + launcherRandom(0, 3);
-        put(ix - 2, iy + 4, 2, 1, ALCOLOR);
-        put(ix - 1 - launcherRandom(0, 2), iy + 3, 1, 1, odd_color);
-        put(ix - 1 - launcherRandom(0, 2), iy + 5, 1, 1, odd_color);
-        put(ix - 2 - flame, iy + 4, flame, 1, even_color);
-        // the rocket body: horizontal runs per sprite row
-        for (int r = 0; r < kRH; r++) {
-            const char *rowStr = shape[r];
-            int c = 0;
-            while (rowStr[c]) {
-                const char ch = rowStr[c];
-                if (ch == '.') {
-                    c++;
-                    continue;
-                }
-                const int start = c;
-                while (rowStr[c] == ch) c++;
-                put(ix + start, iy + r, c - start, 1, ch == 'o' ? (uint16_t)0xFFFF : FGCOLOR);
-            }
+        // cartoon jet from the tail, pointing down-left and wobbling each frame
+        const int tx = ix + kTailX, ty = iy + kTailY;
+        const int fl = 2 + launcherRandom(0, 3);
+        put(tx - 3, ty + 1, 3, 3, (uint16_t)0xFFE0); // bright yellow core
+        put(tx - 5, ty + 3, 2, 2, (uint16_t)0xFD20); // orange
+        if (fl >= 3) put(tx - 7, ty + 5, 2, 2, (uint16_t)0xFD20);
+        if (fl >= 4) put(tx - 9, ty + 7, 1, 1, (uint16_t)0xF800); // red tip
+        // the rotated cartoon rocket: horizontal runs per row
+        for (const Run &r : runs) {
+            const uint16_t c = r.type == 0 ? FGCOLOR : (r.type == 1 ? (uint16_t)0xFFFF : (uint16_t)0x5D9F);
+            put(ix + r.dx, iy + r.dy, r.len, 1, c);
         }
-        // new sparks at the tail, then drift and age the old ones
+        // new sparks at the tail, then drift down-left and age the old ones
         const int n = launcherRandom(1, 3);
         for (int i = 0; i < n; i++)
             sparks.push_back(
-                {rx - 2.0f, ry + 4.0f + (float)launcherRandom(0, 3) - 1.0f, (int8_t)launcherRandom(10, 20)}
+                {rx + (float)(kTailX - 1),
+                 ry + (float)(kTailY + 1) + (float)launcherRandom(0, 3) - 1.0f,
+                 (int8_t)launcherRandom(10, 18)}
             );
         for (size_t i = 0; i < sparks.size();) {
             Spark &sp = sparks[i];
-            sp.x -= 0.6f + (float)launcherRandom(0, 8) / 10.0f;
-            sp.y += 0.25f + (float)launcherRandom(0, 5) / 10.0f;
+            sp.x -= 0.8f + (float)launcherRandom(0, 8) / 10.0f;
+            sp.y += 0.8f + (float)launcherRandom(0, 8) / 10.0f;
             sp.life--;
             if (sp.life <= 0 || sp.x < 0 || sp.y > (float)(tftHeight - 1)) {
                 sparks[i] = sparks.back();
                 sparks.pop_back();
                 continue;
             }
-            const uint16_t c = sp.life > 12 ? ALCOLOR : (sp.life > 6 ? odd_color : DARKGREY);
-            put((int)sp.x, (int)sp.y, sp.life > 8 ? 2 : 1, 1, c);
+            const uint16_t c = sp.life > 11 ? (uint16_t)0xFD20 : (sp.life > 6 ? ALCOLOR : DARKGREY);
+            put((int)sp.x, (int)sp.y, sp.life > 7 ? 2 : 1, 1, c);
             i++;
         }
     }
