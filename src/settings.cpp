@@ -1249,7 +1249,11 @@ void defaultValues() {
 #endif
     bright = 100;
     onlyBins = true;
+#if defined(ATTAKY_CORE)
+    bootToApp = false; // Attaky Core: boot animation stays until the user enters the Launcher
+#else
     bootToApp = true;
+#endif
     bootTimer = 4;
     DDLB = false;
     wifiAutoConnect = false;

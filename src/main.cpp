@@ -169,7 +169,11 @@ int currentIndex;
 int rotation = ROTATION + ROT_OFFSET;
 bool sdcardMounted;
 bool onlyBins;
+#if defined(ATTAKY_CORE)
+bool bootToApp = false; // Attaky Core: boot animation stays until the user enters the Launcher
+#else
 bool bootToApp = true;
+#endif
 uint8_t bootTimer = 4;
 bool DDLB = false;
 bool wifiAutoConnect = false;
@@ -390,7 +394,13 @@ void setup() {
     int j = 0;
     LongPress = true;
     RAM_LOG("before-bootscreen");
-    while (launcherMillis() < i + (1000 + bootToApp * bootTimer * 1000)) { // increased from 2500 to 5000
+    // "Boot to Launcher" (bootToApp false, the Attaky Core default): the boot
+    // animation (Matrix / Rocket / Both) stays on screen until a button press or
+    // a tap enters the Launcher -- no timed exit. With bootToApp true the upstream
+    // timer still auto-boots the last app after 1 + bootTimer seconds.
+    const bool bootSplashStays = !bootToApp;
+    while (bootSplashStays ||
+           launcherMillis() < i + (1000 + bootToApp * bootTimer * 1000)) { // increased from 2500 to 5000
         initDisplay();                                                     // Inicia o display
 
         if (launcherMillis() > (i + j * 500)) { // Serial message each ~500ms
