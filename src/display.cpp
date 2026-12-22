@@ -358,6 +358,182 @@ drawMatrixRainFrame(int topMargin, int logoX, int logoY, int titleX, int titleY,
 #endif // !HEADLESS && !E_PAPER_DISPLAY
 
 /***************************************************************************************
+** Function name: drawRocketFrame
+** Description:   One frame of the Rocket boot animation (CFG "Boot Animation").
+**                A small rocket crosses the splash in the background: it launches
+**                from the left edge on a random lane, climbs or dives gently while
+**                it crosses to the right edge, burns an animated flame and leaves
+**                fading sparks behind. After it leaves the screen it waits a moment
+**                and launches again. Like the rain, nothing is drawn or erased on
+**                the wordmark's ink cells or under the title, so the brand block
+**                stays clean. Self-throttled (~30 fps) because the boot gate calls
+**                initDisplay() much more often than that. Returns true on ticks that
+**                drew.
+***************************************************************************************/
+#if !defined(HEADLESS) && !defined(E_PAPER_DISPLAY)
+static bool
+drawRocketFrame(int topMargin, int logoX, int logoY, int titleX, int titleY, int titleW, int titleH) {
+    static const char *shape[] = {
+        "....#####......",
+        "..#########....",
+        ".###########...",
+        "####oo#######..",
+        "####oo########.",
+        "####oo#######..",
+        ".###########...",
+        "..#########....",
+        "....#####......",
+    };
+    static constexpr int kRW = 15;
+    static constexpr int kRH = 9;
+
+    struct Rect {
+        int16_t x, y, w, h;
+    };
+    struct Spark {
+        float x, y;
+        int8_t life;
+    };
+
+    static std::vector<Rect> prev; // rects drawn on the last frame (wiped first)
+    static std::vector<Spark> sparks;
+    static float rx = 0, ry = 0, vx = 3.5f, vy = -0.8f;
+    static bool active = false;
+    static int waitFrames = 0;
+    static uint32_t lastFrame = 0;
+    static int cachedW = -1, cachedH = -1, cachedTop = -2, cachedLogoX = -3, cachedLogoY = -3;
+    static bool cachedFits = false;
+
+    if (tftWidth < kRW + 24 || tftHeight < kRH + 30) return true;
+
+    if (tftWidth != cachedW || tftHeight != cachedH || topMargin != cachedTop || logoX != cachedLogoX ||
+        logoY != cachedLogoY || (logoX >= 0) != cachedFits) {
+        cachedW = tftWidth;
+        cachedH = tftHeight;
+        cachedTop = topMargin;
+        cachedLogoX = logoX;
+        cachedLogoY = logoY;
+        cachedFits = logoX >= 0;
+        prev.clear();
+        sparks.clear();
+        active = false;
+        waitFrames = launcherRandom(4, 26); // first launch within about a second
+    }
+
+    uint32_t now = launcherMillis();
+    if (now - lastFrame < 33) return false; // throttled: the field is unchanged
+    lastFrame = now;
+
+    // A rect is free when it lies on the panel and misses the title and the wordmark ink.
+    auto isFree = [&](int x, int y, int w, int h) {
+        if (x >= tftWidth || y >= tftHeight || x + w <= 0 || y + h <= topMargin) return false;
+        if (logoX >= 0) {
+            if (x < titleX + titleW && x + w > titleX && y < titleY + titleH && y + h > titleY) return false;
+            if (brandInkTouchesCell(x, y, w, h, logoX, logoY)) return false;
+        }
+        return true;
+    };
+
+    // 1. Wipe what the last frame drew.
+    bool drew = false;
+    for (const Rect &r : prev) {
+        if (isFree(r.x, r.y, r.w, r.h)) {
+            tft->fillRect(r.x, r.y, r.w, r.h, BGCOLOR);
+            drew = true;
+        }
+    }
+    prev.clear();
+
+    // 2. Launch or advance the rocket.
+    if (!active) {
+        if (--waitFrames <= 0) {
+            active = true;
+            rx = -(float)kRW - 2;
+            const bool climb = launcherRandom(0, 2) == 0;
+            vx = 3.0f + (float)launcherRandom(0, 14) / 10.0f; // 3.0 .. 4.3 px per frame
+            vy = ((float)launcherRandom(4, 10) / 10.0f) * (climb ? -1.0f : 1.0f);
+            const int lo = topMargin + 6;
+            const int hi = tftHeight - kRH - 8;
+            if (hi > lo)
+                ry = climb ? (float)launcherRandom(lo + (hi - lo) * 2 / 5, hi)
+                           : (float)launcherRandom(lo, lo + (hi - lo) * 3 / 5);
+            else ry = (float)lo;
+            sparks.clear();
+        } else {
+            return drew;
+        }
+    }
+    if (active) {
+        rx += vx;
+        ry += vy;
+        if (ry < (float)(topMargin + 2)) {
+            ry = (float)(topMargin + 2);
+            vy = -vy;
+        }
+        if (ry > (float)(tftHeight - kRH - 3)) {
+            ry = (float)(tftHeight - kRH - 3);
+            vy = -vy;
+        }
+        if (rx > (float)(tftWidth + 3)) {
+            active = false;
+            waitFrames = launcherRandom(24, 80); // 0.8 .. 2.6 s between passes
+        }
+    }
+
+    if (active) {
+        const int ix = (int)(rx + 0.5f), iy = (int)(ry + 0.5f);
+        auto put = [&](int x, int y, int w, int h, uint16_t c) {
+            if (!isFree(x, y, w, h)) return;
+            tft->fillRect(x, y, w, h, c);
+            prev.push_back({(int16_t)x, (int16_t)y, (int16_t)w, (int16_t)h});
+        };
+        // flame behind the tail (left of the sprite), wobbling each frame
+        const int flame = 2 + launcherRandom(0, 3);
+        put(ix - 2, iy + 4, 2, 1, ALCOLOR);
+        put(ix - 1 - launcherRandom(0, 2), iy + 3, 1, 1, odd_color);
+        put(ix - 1 - launcherRandom(0, 2), iy + 5, 1, 1, odd_color);
+        put(ix - 2 - flame, iy + 4, flame, 1, even_color);
+        // the rocket body: horizontal runs per sprite row
+        for (int r = 0; r < kRH; r++) {
+            const char *rowStr = shape[r];
+            int c = 0;
+            while (rowStr[c]) {
+                const char ch = rowStr[c];
+                if (ch == '.') {
+                    c++;
+                    continue;
+                }
+                const int start = c;
+                while (rowStr[c] == ch) c++;
+                put(ix + start, iy + r, c - start, 1, ch == 'o' ? (uint16_t)0xFFFF : FGCOLOR);
+            }
+        }
+        // new sparks at the tail, then drift and age the old ones
+        const int n = launcherRandom(1, 3);
+        for (int i = 0; i < n; i++)
+            sparks.push_back(
+                {rx - 2.0f, ry + 4.0f + (float)launcherRandom(0, 3) - 1.0f, (int8_t)launcherRandom(10, 20)}
+            );
+        for (size_t i = 0; i < sparks.size();) {
+            Spark &sp = sparks[i];
+            sp.x -= 0.6f + (float)launcherRandom(0, 8) / 10.0f;
+            sp.y += 0.25f + (float)launcherRandom(0, 5) / 10.0f;
+            sp.life--;
+            if (sp.life <= 0 || sp.x < 0 || sp.y > (float)(tftHeight - 1)) {
+                sparks[i] = sparks.back();
+                sparks.pop_back();
+                continue;
+            }
+            const uint16_t c = sp.life > 12 ? ALCOLOR : (sp.life > 6 ? odd_color : DARKGREY);
+            put((int)sp.x, (int)sp.y, sp.life > 8 ? 2 : 1, 1, c);
+            i++;
+        }
+    }
+    return true;
+}
+#endif // !HEADLESS && !E_PAPER_DISPLAY
+
+/***************************************************************************************
 ** Function name: bootBrandHit
 ** Description:   True when (x, y) falls on the boot splash brand block (the
 **                wordmark plus the "Launcher" title), using the same geometry
@@ -429,10 +605,30 @@ void initDisplay(bool doAll) {
     const int titleW = tft->textWidth(brandTitle, 1);
     const int titleX = (tftWidth - titleW) / 2;
 #if !defined(E_PAPER_DISPLAY)
-    if (matrixRain) {
-        brandStamp = drawMatrixRainFrame(
-            matrixTopMargin, brandFits ? brandLogoX : -1, brandLogoY, titleX, brandTitleY, titleW, brandTitleH
-        );
+    if (matrixRain || rocketAnim) {
+        bool drew = false;
+        if (matrixRain)
+            drew = drawMatrixRainFrame(
+                matrixTopMargin,
+                brandFits ? brandLogoX : -1,
+                brandLogoY,
+                titleX,
+                brandTitleY,
+                titleW,
+                brandTitleH
+            );
+        if (rocketAnim)
+            drew = drawRocketFrame(
+                       matrixTopMargin,
+                       brandFits ? brandLogoX : -1,
+                       brandLogoY,
+                       titleX,
+                       brandTitleY,
+                       titleW,
+                       brandTitleH
+                   ) ||
+                   drew;
+        brandStamp = drew;
     } else
 #endif // !E_PAPER_DISPLAY
     // Static random-character sprinkle (stock upstream splash); only the

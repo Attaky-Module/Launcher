@@ -245,6 +245,13 @@ extern bool wifiAutoConnect;
 // ink cells and the title are never rained on). Default true on this fork.
 extern bool matrixRain;
 
+// Rocket boot animation: when true, a small rocket flies across the boot splash
+// in the background (behind the wordmark) with a flame and a spark trail.
+// Together with matrixRain this gives the three CFG "Boot Animation" choices:
+// Matrix (matrixRain only), Rocket (rocketAnim only) or Both. Default true on
+// Attaky Core.
+extern bool rocketAnim;
+
 // Carousel main menu: when true, the main menu shows the selected tile
 // centered and enlarged with its neighbours smaller to the sides, and
 // Prev/Next rotate the carousel. Default false (upstream fixed grid).

@@ -175,6 +175,11 @@ bool DDLB = false;
 bool wifiAutoConnect = false;
 bool matrixRain = true;
 #if defined(ATTAKY_CORE)
+bool rocketAnim = true; // Attaky Core splash: matrix rain + rocket by default (CFG "Boot Animation")
+#else
+bool rocketAnim = false;
+#endif
+#if defined(ATTAKY_CORE)
 bool menuCarousel = true; // Attaky Core uses the carousel main menu
 #else
 bool menuCarousel = false;

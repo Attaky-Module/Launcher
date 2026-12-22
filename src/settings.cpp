@@ -175,6 +175,12 @@ int applySettingsFromRoot(JsonObject setting) {
         log_i("applySettingsFromRoot: missing matrixRain");
     }
 
+    if (setting["rocketAnim"].is<bool>()) rocketAnim = setting["rocketAnim"].as<bool>();
+    else {
+        count++;
+        log_i("applySettingsFromRoot: missing rocketAnim");
+    }
+
     if (setting["menuCarousel"].is<bool>()) menuCarousel = setting["menuCarousel"].as<bool>();
     else {
         count++;
@@ -321,6 +327,7 @@ void populateSettingsFromGlobals(JsonObject setting) {
     setting["DDLB"] = DDLB;
     setting["wifiAutoConnect"] = wifiAutoConnect;
     setting["matrixRain"] = matrixRain;
+    setting["rocketAnim"] = rocketAnim;
     setting["menuCarousel"] = menuCarousel;
     setting["LauncherKeyLvl"] = LauncherKeyLvl;
     setting["noDotFiles"] = noDotFiles;
@@ -597,6 +604,8 @@ static void manageKeyBindings() {
 }
 #endif
 
+static String bootAnimName();
+
 void settings_menu() {
     int idx = 0;
     returnToMenu = false;
@@ -673,11 +682,10 @@ void settings_menu() {
                                DDLB = !DDLB;
                                saveConfigs();
                            }});
-        // Matrix Rain: replace the static random-character sprinkle of the boot
-        // splash with an animated falling-digit rain (the Attaky wordmark ink
-        // cells and the title stay untouched).
-        options.push_back({matrixRain ? "[x] Matrix Rain" : "[ ] Matrix Rain", [=]() {
-                               matrixRain = !matrixRain;
+        // Boot animation: the falling-digit Matrix rain, the Rocket that crosses
+        // the splash, or Both (see setBootAnimation).
+        options.push_back({"[" + String(bootAnimName()) + "] Boot Animation", [=]() {
+                               setBootAnimation();
                                saveConfigs();
                            }});
         // Main menu layout: the Original UI (upstream fixed grid) or the
@@ -1021,6 +1029,49 @@ void setMainMenuLayout() {
     menuCarousel = carousel;
     tft->fillScreen(BGCOLOR);
 }
+
+/*********************************************************************
+**  Function: bootAnimName
+**  Name of the current boot animation choice for the CFG label
+**********************************************************************/
+static String bootAnimName() {
+    if (matrixRain && rocketAnim) return "Both";
+    if (rocketAnim) return "Rocket";
+    if (matrixRain) return "Matrix";
+    return "Off";
+}
+
+/*********************************************************************
+**  Function: setBootAnimation
+**  Choose the boot splash animation: Matrix Rain, Rocket, or Both
+**********************************************************************/
+void setBootAnimation() {
+    const bool curMatrix = matrixRain && !rocketAnim;
+    const bool curRocket = !matrixRain && rocketAnim;
+    const bool curBoth = matrixRain && rocketAnim;
+    bool m = matrixRain, r = rocketAnim;
+    options = {
+        {"Matrix Rain",
+         [&]() {
+             m = true;
+             r = false;
+         }, curMatrix ? FGCOLOR : ALCOLOR},
+        {"Rocket",
+         [&]() {
+             m = false;
+             r = true;
+         }, curRocket ? FGCOLOR : ALCOLOR},
+        {"Both",
+         [&]() {
+             m = true;
+             r = true;
+         }, curBoth ? FGCOLOR : ALCOLOR  },
+    };
+    loopOptions(options);
+    matrixRain = m;
+    rocketAnim = r;
+    tft->fillScreen(BGCOLOR);
+}
 /*********************************************************************
 **  Function: setdimmerSet
 **  set dimmerSet time
@@ -1111,6 +1162,7 @@ bool saveIntoNVS() {
     ok &= lnvs::setBool(h, "DDLB", DDLB);
     ok &= lnvs::setBool(h, "wifiAutoConnect", wifiAutoConnect);
     ok &= lnvs::setBool(h, "matrixRain", matrixRain);
+    ok &= lnvs::setBool(h, "rocketAnim", rocketAnim);
     ok &= lnvs::setBool(h, "menuCarousel", menuCarousel);
     ok &= lnvs::setString(h, "uiTheme", uiTheme.c_str());
     ok &= lnvs::setInt(h, "LauncherOnKey", LauncherOnKey);
@@ -1203,6 +1255,11 @@ void defaultValues() {
     wifiAutoConnect = false;
     matrixRain = true;
 #if defined(ATTAKY_CORE)
+    rocketAnim = true; // default boot animation on Attaky Core: Both
+#else
+    rocketAnim = false;
+#endif
+#if defined(ATTAKY_CORE)
     menuCarousel = true;
 #else
     menuCarousel = false;
@@ -1265,6 +1322,7 @@ bool getFromNVS() {
     lnvs::getBool(h, "DDLB", DDLB);
     lnvs::getBool(h, "wifiAutoConnect", wifiAutoConnect);
     lnvs::getBool(h, "matrixRain", matrixRain);
+    lnvs::getBool(h, "rocketAnim", rocketAnim);
     lnvs::getBool(h, "menuCarousel", menuCarousel);
     {
         String storedTheme = lnvs::getString(h, "uiTheme", 15);

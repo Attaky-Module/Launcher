@@ -63,6 +63,7 @@ void setdimmerSet();
 void setBootTimer();
 void setUiColor();
 void setMainMenuLayout();
+void setBootAnimation();
 void chargeMode();
 JsonObject ensureSettingsRoot();
 bool saveSessionToken(const String &token);
