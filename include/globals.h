@@ -31,6 +31,8 @@ extern uint16_t ALCOLOR;
 extern uint16_t BGCOLOR;
 extern uint16_t odd_color;
 extern uint16_t even_color;
+// Name of the selected UI Color theme (stored in config.conf as "uiTheme").
+extern String uiTheme;
 
 struct Option {
     String label;
@@ -242,6 +244,13 @@ extern bool wifiAutoConnect;
 // sprinkle is replaced by an animated falling-digit rain (the Attaky wordmark
 // ink cells and the title are never rained on). Default true on this fork.
 extern bool matrixRain;
+
+// Rocket boot animation: when true, a small rocket flies across the boot splash
+// in the background (behind the wordmark) with a flame and a spark trail.
+// Together with matrixRain this gives the three CFG "Boot Animation" choices:
+// Matrix (matrixRain only), Rocket (rocketAnim only) or Both. Default true on
+// Attaky Core.
+extern bool rocketAnim;
 
 // Carousel main menu: when true, the main menu shows the selected tile
 // centered and enlarged with its neighbours smaller to the sides, and

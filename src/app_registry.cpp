@@ -123,8 +123,7 @@ bool confirmAppDelete(const String &title) {
         {"Delete", [&]() { confirmed = true; } },
         {"Cancel", [&]() { confirmed = false; }},
     };
-    displayRedStripe(title);
-    loopOptions(confirmOptions);
+    loopOptions(confirmOptions, false, ALCOLOR, BGCOLOR, true, 0, title);
     return confirmed;
 }
 
@@ -306,7 +305,11 @@ bool launcherBootInstalledAppOrShowMenu() {
     std::vector<LauncherAppMetadata> apps = launcherListInstalledApps();
     if (apps.empty()) return false;
 
-    if (apps.size() == 1) return launcherBootAppByLabel(apps[0].label.c_str());
+    // One installed app: pressing a button on the boot screen enters the
+    // Launcher menu (as the on-screen prompt says); the app still boots by
+    // itself when the boot timer expires. Booting the only app here locked
+    // button users out of the Launcher (no way back to the SD install / WUI).
+    if (apps.size() == 1) return false;
 
     std::vector<Option> bootOptions;
     bool started = false;
@@ -444,8 +447,7 @@ bool launcherDeleteAppByLabel(const char *label) {
                 {"Remove Without Backup", [&]() { choice = 1; }},
                 {"Cancel",                [&]() { choice = 2; }},
             };
-            displayRedStripe((String("Backup data for ") + appName + "?").c_str());
-            loopOptions(opts);
+            loopOptions(opts, false, ALCOLOR, BGCOLOR, true, 0, String("Backup data for ") + appName + "?");
             if (choice == 2) return false;
             if (choice == 0) {
                 if (!backupAllPartitionsForApp(appNum)) displayError("Backup failed");
@@ -569,8 +571,7 @@ static void restoreLastDataForApp(const String &appNum) {
         {"Restore", [&]() { choice = 0; }},
         {"Cancel",  [&]() { choice = 1; }},
     };
-    displayRedStripe("Overwrite current data?");
-    loopOptions(opts);
+    loopOptions(opts, false, ALCOLOR, BGCOLOR, true, 0, "Overwrite current data?");
     if (choice != 0) return;
 
     if (!restoreLastBackupForApp(appNum)) displayError("Restore failed");

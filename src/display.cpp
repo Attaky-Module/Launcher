@@ -358,6 +358,182 @@ drawMatrixRainFrame(int topMargin, int logoX, int logoY, int titleX, int titleY,
 #endif // !HEADLESS && !E_PAPER_DISPLAY
 
 /***************************************************************************************
+** Function name: drawRocketFrame
+** Description:   One frame of the Rocket boot animation (CFG "Boot Animation").
+**                A small rocket crosses the splash in the background: it launches
+**                from the left edge on a random lane, climbs or dives gently while
+**                it crosses to the right edge, burns an animated flame and leaves
+**                fading sparks behind. After it leaves the screen it waits a moment
+**                and launches again. Like the rain, nothing is drawn or erased on
+**                the wordmark's ink cells or under the title, so the brand block
+**                stays clean. Self-throttled (~30 fps) because the boot gate calls
+**                initDisplay() much more often than that. Returns true on ticks that
+**                drew.
+***************************************************************************************/
+#if !defined(HEADLESS) && !defined(E_PAPER_DISPLAY)
+static bool
+drawRocketFrame(int topMargin, int logoX, int logoY, int titleX, int titleY, int titleW, int titleH) {
+    static const char *shape[] = {
+        "....#####......",
+        "..#########....",
+        ".###########...",
+        "####oo#######..",
+        "####oo########.",
+        "####oo#######..",
+        ".###########...",
+        "..#########....",
+        "....#####......",
+    };
+    static constexpr int kRW = 15;
+    static constexpr int kRH = 9;
+
+    struct Rect {
+        int16_t x, y, w, h;
+    };
+    struct Spark {
+        float x, y;
+        int8_t life;
+    };
+
+    static std::vector<Rect> prev; // rects drawn on the last frame (wiped first)
+    static std::vector<Spark> sparks;
+    static float rx = 0, ry = 0, vx = 3.5f, vy = -0.8f;
+    static bool active = false;
+    static int waitFrames = 0;
+    static uint32_t lastFrame = 0;
+    static int cachedW = -1, cachedH = -1, cachedTop = -2, cachedLogoX = -3, cachedLogoY = -3;
+    static bool cachedFits = false;
+
+    if (tftWidth < kRW + 24 || tftHeight < kRH + 30) return true;
+
+    if (tftWidth != cachedW || tftHeight != cachedH || topMargin != cachedTop || logoX != cachedLogoX ||
+        logoY != cachedLogoY || (logoX >= 0) != cachedFits) {
+        cachedW = tftWidth;
+        cachedH = tftHeight;
+        cachedTop = topMargin;
+        cachedLogoX = logoX;
+        cachedLogoY = logoY;
+        cachedFits = logoX >= 0;
+        prev.clear();
+        sparks.clear();
+        active = false;
+        waitFrames = launcherRandom(4, 26); // first launch within about a second
+    }
+
+    uint32_t now = launcherMillis();
+    if (now - lastFrame < 33) return false; // throttled: the field is unchanged
+    lastFrame = now;
+
+    // A rect is free when it lies on the panel and misses the title and the wordmark ink.
+    auto isFree = [&](int x, int y, int w, int h) {
+        if (x >= tftWidth || y >= tftHeight || x + w <= 0 || y + h <= topMargin) return false;
+        if (logoX >= 0) {
+            if (x < titleX + titleW && x + w > titleX && y < titleY + titleH && y + h > titleY) return false;
+            if (brandInkTouchesCell(x, y, w, h, logoX, logoY)) return false;
+        }
+        return true;
+    };
+
+    // 1. Wipe what the last frame drew.
+    bool drew = false;
+    for (const Rect &r : prev) {
+        if (isFree(r.x, r.y, r.w, r.h)) {
+            tft->fillRect(r.x, r.y, r.w, r.h, BGCOLOR);
+            drew = true;
+        }
+    }
+    prev.clear();
+
+    // 2. Launch or advance the rocket.
+    if (!active) {
+        if (--waitFrames <= 0) {
+            active = true;
+            rx = -(float)kRW - 2;
+            const bool climb = launcherRandom(0, 2) == 0;
+            vx = 3.0f + (float)launcherRandom(0, 14) / 10.0f; // 3.0 .. 4.3 px per frame
+            vy = ((float)launcherRandom(4, 10) / 10.0f) * (climb ? -1.0f : 1.0f);
+            const int lo = topMargin + 6;
+            const int hi = tftHeight - kRH - 8;
+            if (hi > lo)
+                ry = climb ? (float)launcherRandom(lo + (hi - lo) * 2 / 5, hi)
+                           : (float)launcherRandom(lo, lo + (hi - lo) * 3 / 5);
+            else ry = (float)lo;
+            sparks.clear();
+        } else {
+            return drew;
+        }
+    }
+    if (active) {
+        rx += vx;
+        ry += vy;
+        if (ry < (float)(topMargin + 2)) {
+            ry = (float)(topMargin + 2);
+            vy = -vy;
+        }
+        if (ry > (float)(tftHeight - kRH - 3)) {
+            ry = (float)(tftHeight - kRH - 3);
+            vy = -vy;
+        }
+        if (rx > (float)(tftWidth + 3)) {
+            active = false;
+            waitFrames = launcherRandom(24, 80); // 0.8 .. 2.6 s between passes
+        }
+    }
+
+    if (active) {
+        const int ix = (int)(rx + 0.5f), iy = (int)(ry + 0.5f);
+        auto put = [&](int x, int y, int w, int h, uint16_t c) {
+            if (!isFree(x, y, w, h)) return;
+            tft->fillRect(x, y, w, h, c);
+            prev.push_back({(int16_t)x, (int16_t)y, (int16_t)w, (int16_t)h});
+        };
+        // flame behind the tail (left of the sprite), wobbling each frame
+        const int flame = 2 + launcherRandom(0, 3);
+        put(ix - 2, iy + 4, 2, 1, ALCOLOR);
+        put(ix - 1 - launcherRandom(0, 2), iy + 3, 1, 1, odd_color);
+        put(ix - 1 - launcherRandom(0, 2), iy + 5, 1, 1, odd_color);
+        put(ix - 2 - flame, iy + 4, flame, 1, even_color);
+        // the rocket body: horizontal runs per sprite row
+        for (int r = 0; r < kRH; r++) {
+            const char *rowStr = shape[r];
+            int c = 0;
+            while (rowStr[c]) {
+                const char ch = rowStr[c];
+                if (ch == '.') {
+                    c++;
+                    continue;
+                }
+                const int start = c;
+                while (rowStr[c] == ch) c++;
+                put(ix + start, iy + r, c - start, 1, ch == 'o' ? (uint16_t)0xFFFF : FGCOLOR);
+            }
+        }
+        // new sparks at the tail, then drift and age the old ones
+        const int n = launcherRandom(1, 3);
+        for (int i = 0; i < n; i++)
+            sparks.push_back(
+                {rx - 2.0f, ry + 4.0f + (float)launcherRandom(0, 3) - 1.0f, (int8_t)launcherRandom(10, 20)}
+            );
+        for (size_t i = 0; i < sparks.size();) {
+            Spark &sp = sparks[i];
+            sp.x -= 0.6f + (float)launcherRandom(0, 8) / 10.0f;
+            sp.y += 0.25f + (float)launcherRandom(0, 5) / 10.0f;
+            sp.life--;
+            if (sp.life <= 0 || sp.x < 0 || sp.y > (float)(tftHeight - 1)) {
+                sparks[i] = sparks.back();
+                sparks.pop_back();
+                continue;
+            }
+            const uint16_t c = sp.life > 12 ? ALCOLOR : (sp.life > 6 ? odd_color : DARKGREY);
+            put((int)sp.x, (int)sp.y, sp.life > 8 ? 2 : 1, 1, c);
+            i++;
+        }
+    }
+    return true;
+}
+#endif // !HEADLESS && !E_PAPER_DISPLAY
+
+/***************************************************************************************
 ** Function name: bootBrandHit
 ** Description:   True when (x, y) falls on the boot splash brand block (the
 **                wordmark plus the "Launcher" title), using the same geometry
@@ -429,10 +605,30 @@ void initDisplay(bool doAll) {
     const int titleW = tft->textWidth(brandTitle, 1);
     const int titleX = (tftWidth - titleW) / 2;
 #if !defined(E_PAPER_DISPLAY)
-    if (matrixRain) {
-        brandStamp = drawMatrixRainFrame(
-            matrixTopMargin, brandFits ? brandLogoX : -1, brandLogoY, titleX, brandTitleY, titleW, brandTitleH
-        );
+    if (matrixRain || rocketAnim) {
+        bool drew = false;
+        if (matrixRain)
+            drew = drawMatrixRainFrame(
+                matrixTopMargin,
+                brandFits ? brandLogoX : -1,
+                brandLogoY,
+                titleX,
+                brandTitleY,
+                titleW,
+                brandTitleH
+            );
+        if (rocketAnim)
+            drew = drawRocketFrame(
+                       matrixTopMargin,
+                       brandFits ? brandLogoX : -1,
+                       brandLogoY,
+                       titleX,
+                       brandTitleY,
+                       titleW,
+                       brandTitleH
+                   ) ||
+                   drew;
+        brandStamp = drew;
     } else
 #endif // !E_PAPER_DISPLAY
     // Static random-character sprinkle (stock upstream splash); only the
@@ -836,7 +1032,7 @@ void progressHandler(size_t progress, size_t total) {
 ***************************************************************************************/
 Opt_Coord drawOptions(
     int idx, std::vector<Option> &opt, std::vector<MenuOptions> &t_menu, uint16_t fgcolor, uint16_t bgcolor,
-    bool border, bool forceFullRedraw
+    bool border, bool forceFullRedraw, const String &title
 ) {
     // Cached layout of the previous call, used to tell whether this redraw only moved the
     // selection within the same page (draw just the two changed rows) or whether the page,
@@ -854,6 +1050,7 @@ Opt_Coord drawOptions(
     static uint16_t lastBgcolor = 0;
     static int lastBoxX = -1;
     static int lastBoxY = -1;
+    static String lastTitle;
 
     int index = idx;
     uint16_t alcolor = ALCOLOR;
@@ -879,12 +1076,49 @@ Opt_Coord drawOptions(
     const int paddingTop = 4;
     const int paddingBottom = 4;
     const int paddingSide = 4;
-
     int contentWidth = border ? static_cast<int>(tftWidth * 0.8f) : tftWidth - 4;
     if (contentWidth < 1) contentWidth = tftWidth;
     int boxX = border ? (tftWidth - contentWidth) / 2 : 2;
 
+    // Optional question/message inside the box. It wraps on spaces to the box
+    // width (at most two lines) instead of being drawn behind the box as a red
+    // stripe that the box would hide.
+    std::vector<String> titleLines;
+    int maxTitleChars = (contentWidth - 2 * paddingSide) / (LW * _fm);
+    if (maxTitleChars < 1) maxTitleChars = 1;
+    if (title.length() > 0) {
+        String line = "";
+        int i = 0;
+        while (i < static_cast<int>(title.length()) && titleLines.size() < 2) {
+            while (i < static_cast<int>(title.length()) && title[i] == ' ') i++;
+            int wordStart = i;
+            while (i < static_cast<int>(title.length()) && title[i] != ' ') i++;
+            String word = title.substring(wordStart, i);
+            if (word.length() == 0) continue;
+            if (line.length() == 0) {
+                while (static_cast<int>(word.length()) > maxTitleChars) {
+                    titleLines.push_back(word.substring(0, maxTitleChars));
+                    word = word.substring(maxTitleChars);
+                }
+                line = word;
+            } else if (static_cast<int>(line.length() + 1 + word.length()) <= maxTitleChars) {
+                line += " ";
+                line += word;
+            } else {
+                titleLines.push_back(line);
+                line = word;
+            }
+        }
+        if (line.length() > 0 && titleLines.size() < 2) titleLines.push_back(line);
+        if (titleLines.size() == 2 && i < static_cast<int>(title.length()) && titleLines[1].length() >= 2) {
+            titleLines[1] = titleLines[1].substring(0, titleLines[1].length() - 2) + "..";
+        }
+    }
+    const bool hasTitle = !titleLines.empty();
+    const int titleHeight = hasTitle ? static_cast<int>(titleLines.size()) * lineHeight + rowSpacing : 0;
+
     int availableHeight = border ? (tftHeight - 20) : (tftHeight - 4);
+    availableHeight -= titleHeight;
     int minHeight = lineHeight + paddingTop + paddingBottom;
     if (availableHeight < minHeight) availableHeight = minHeight;
 
@@ -968,8 +1202,8 @@ Opt_Coord drawOptions(
 #else
     rowsForHeight = rowsForHeight > optionCount ? rowsForHeight : optionCount;
 #endif
-    int contentHeight =
-        paddingTop + paddingBottom + rowsForHeight * lineHeight + (rowsForHeight - 1) * rowSpacing;
+    int contentHeight = paddingTop + paddingBottom + titleHeight + rowsForHeight * lineHeight +
+                        (rowsForHeight - 1) * rowSpacing;
     int boxY;
     if (border) {
         boxY = (tftHeight - contentHeight) / 2;
@@ -993,7 +1227,7 @@ Opt_Coord drawOptions(
                          optionCount == lastOptionCount && arraySize == lastArraySize &&
                          showPageUp == lastShowPageUp && showPageDown == lastShowPageDown &&
                          border == lastBorder && fgcolor == lastFgcolor && bgcolor == lastBgcolor &&
-                         boxX == lastBoxX && boxY == lastBoxY;
+                         boxX == lastBoxX && boxY == lastBoxY && title == lastTitle;
     int prevIndex = lastIndex;
 
     lastIndex = index;
@@ -1007,6 +1241,7 @@ Opt_Coord drawOptions(
     lastBgcolor = bgcolor;
     lastBoxX = boxX;
     lastBoxY = boxY;
+    lastTitle = title;
 
     bool firstItemSelected = (optionCount > 0 && index == start);
     tft->setTextSize(_fm);
@@ -1019,6 +1254,13 @@ Opt_Coord drawOptions(
             if (firstItemSelected) tft->fillRoundRect(3, 3, tftWidth - 6, tftHeight - 6, 5, bgcolor);
             tft->drawRoundRect(2, 2, tftWidth - 4, tftHeight - 4, 5, fgcolor);
         }
+        for (size_t t = 0; t < titleLines.size(); ++t) {
+            tft->setTextSize(_fm);
+            tft->setTextColor(fgcolor, bgcolor);
+            tft->drawCentreString(
+                titleLines[t], boxX + contentWidth / 2, boxY + paddingTop + t * lineHeight, 1
+            );
+        }
     }
 
     int lineWidth = contentWidth - paddingSide * 2;
@@ -1027,7 +1269,7 @@ Opt_Coord drawOptions(
     if (charWidth <= 0) charWidth = 1;
     int indicatorWidth = charWidth;
     if (indicatorWidth > lineWidth) indicatorWidth = lineWidth;
-    int textStartY = boxY + paddingTop;
+    int textStartY = boxY + paddingTop + titleHeight;
     int rowIndex = 0;
 
     auto addNavLine = [&](const char *text, bool isUp, bool paint) {
@@ -1180,6 +1422,26 @@ Opt_Coord drawOptions(
 **                text size changes. The band is cleared only on a full
 **                redraw (the panel has no canvas: clear-then-draw flickers).
 ***************************************************************************************/
+// Attaky carousel colours. The side tiles use the website colourways (site CSS
+// tokens: green #61c680, orange #f99963, purple #ae96d4, red #c72b2f, brown
+// #d3b7a7, yellow #ffd400); the centre tile stays the theme's brand red.
+static uint16_t attakySideTile(int index) {
+    static const uint16_t palette[] = {0x6630, 0xFCCC, 0xACBA, 0xC145, 0xD5B4, 0xFEA0};
+    const int n = static_cast<int>(sizeof(palette) / sizeof(palette[0]));
+    return palette[((index % n) + n) % n];
+}
+
+static bool attakyCarouselColors() { return uiTheme == "Attaky" || uiTheme == "Attaky Dark"; }
+
+// Black or white label, whichever reads on the given tile fill colour.
+static uint16_t contrastingTextColor(uint16_t fill) {
+    const int r = ((fill >> 11) & 0x1F) * 255 / 31;
+    const int g = ((fill >> 5) & 0x3F) * 255 / 63;
+    const int b = (fill & 0x1F) * 255 / 31;
+    const int luma = (r * 299 + g * 587 + b * 114) / 1000;
+    return luma > 140 ? BLACK : WHITE;
+}
+
 static String carouselLabel(const String &name, int maxChars) {
     String label = name;
     if (maxChars < 1) maxChars = 1;
@@ -1268,7 +1530,12 @@ static bool drawMainMenuCarousel(std::vector<MenuOptions> &opt, int index, bool 
             tft->setTextSize(f_size);
         }
 
-        const uint16_t bodyColor = slot == 1 ? selectedColor : itemColor;
+        // Attaky themes: the side tiles are filled with a website colourway each
+        // (green / orange / purple / red / brown / yellow), the centre tile is the
+        // theme accent. Other themes keep the outline side tiles.
+        const bool cycling = attakyCarouselColors();
+        const uint16_t sideFill = attakySideTile(i);
+        const uint16_t bodyColor = slot == 1 ? selectedColor : (cycling ? sideFill : itemColor);
         const bool repaintBody = lastSize[slot] != f_size || lastColor[slot] != bodyColor;
         lastSize[slot] = f_size;
         lastColor[slot] = bodyColor;
@@ -1276,11 +1543,24 @@ static bool drawMainMenuCarousel(std::vector<MenuOptions> &opt, int index, bool 
             // Selected tile: same visual language as the grid's selected icon
             const int innerW = w - 6;
             if (repaintBody) tft->fillRoundRect(x, y, innerW, h - 6, 5, selectedColor);
-            tft->setTextColor(BGCOLOR, selectedColor);
+            tft->setTextColor(cycling ? contrastingTextColor(selectedColor) : BGCOLOR, selectedColor);
             tft->drawCentreString(
                 carouselLabel(opt[i].name, (innerW - 10) / (LW * f_size)),
                 x + innerW / 2,
                 y + (h - 6) / 2 - LH * f_size / 2,
+                1
+            );
+        } else if (cycling) {
+            // Neighbour tile: solid website colourway with a label that reads on it
+            if (repaintBody) {
+                tft->fillRoundRect(x, y, w, h, 5, sideFill);
+                tft->drawRoundRect(x, y, w, h, 5, contrastingTextColor(sideFill));
+            }
+            tft->setTextColor(contrastingTextColor(sideFill), sideFill);
+            tft->drawCentreString(
+                carouselLabel(opt[i].name, textLimit / (LW * f_size)),
+                x + w / 2,
+                y + h / 2 - LH * f_size / 2,
                 1
             );
         } else {
@@ -1633,7 +1913,10 @@ void drawBatteryStatus(uint8_t bat, bool charging) {
 **  Function: loopOptions
 **  Where you choose among the options in menu
 **********************************************************************/
-int loopOptions(std::vector<Option> &options, bool bright, uint16_t al, uint16_t bg, bool border, int index) {
+int loopOptions(
+    std::vector<Option> &options, bool bright, uint16_t al, uint16_t bg, bool border, int index,
+    const String &title
+) {
     bool redraw = true;
     bool exit = false;
     bool firstDraw = true;
@@ -1651,7 +1934,7 @@ int loopOptions(std::vector<Option> &options, bool bright, uint16_t al, uint16_t
         if (redraw) {
             list = {};
             bool wasFirstDraw = firstDraw;
-            coord = drawOptions(index, options, list, al, bg, border, firstDraw);
+            coord = drawOptions(index, options, list, al, bg, border, firstDraw, title);
             firstDraw = false;
 #if defined(E_PAPER_DISPLAY) && defined(USE_M5GFX)
             M5.Display.setEpdMode(epd_mode_t::epd_text);
@@ -1678,7 +1961,6 @@ int loopOptions(std::vector<Option> &options, bool bright, uint16_t al, uint16_t
 
 #if defined(HAS_ENCODER) || defined(HAS_TOUCH) || defined(HAS_KEYBOARD)
 #if defined(HAS_TOUCH)
-        if (border == false) EscPress = false;
         if (touchPoint.pressed) {
             for (auto item : list) {
                 if (item.contain(touchPoint.x, touchPoint.y)) {
@@ -1767,12 +2049,10 @@ int loopOptions(std::vector<Option> &options, bool bright, uint16_t al, uint16_t
         }
 
 #if defined(HAS_TOUCH)
-        if (border == false) {
-            if (escRequested || returnToMenu || exit) return -1;
-            EscPress = false; // swallow any stray heat-map ESC over the list rows
-        } else {
-            if (check(EscPress) || returnToMenu || exit) return -1;
-        }
+        // EscPress (L1/R1, gamepad B/L1/R1, BOOT, keyboard Fn+Del) must also
+        // close border==false lists (SD browser etc.), not only the touch
+        // [ESC] label; button-first devices have no other way back.
+        if (check(EscPress) || escRequested || returnToMenu || exit) return -1;
 #else
         if (check(EscPress) || returnToMenu || exit) return -1;
 #endif

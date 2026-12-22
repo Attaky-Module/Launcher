@@ -41,13 +41,24 @@ uint16_t BGCOLOR = WHITE;
 uint16_t FGCOLOR = BLACK;
 uint16_t ALCOLOR = 0x8888;
 uint16_t BGCOLOR = WHITE;
+#elif defined(ATTAKY_CORE)
+// Attaky UI: brand red (#c72b2f) ink on a light grey page (#e5e5e5).
+uint16_t FGCOLOR = 0xC166;
+uint16_t ALCOLOR = 0xC166;
+uint16_t BGCOLOR = 0xE71C;
 #else
 uint16_t FGCOLOR = GREEN;
 uint16_t ALCOLOR = RED;
 uint16_t BGCOLOR = BLACK;
 #endif
+#if defined(ATTAKY_CORE)
+uint16_t odd_color = 0xE71C; // zebra rows: light grey / a shade darker (#d9d9d9)
+uint16_t even_color = 0xD6DA;
+#else
 uint16_t odd_color = 0x30c5;
 uint16_t even_color = 0x32e5;
+#endif
+String uiTheme = "Attaky";
 int8_t _miso = SDCARD_MISO;
 int8_t _mosi = SDCARD_MOSI;
 int8_t _sck = SDCARD_SCK;
@@ -163,7 +174,16 @@ uint8_t bootTimer = 4;
 bool DDLB = false;
 bool wifiAutoConnect = false;
 bool matrixRain = true;
+#if defined(ATTAKY_CORE)
+bool rocketAnim = true; // Attaky Core splash: matrix rain + rocket by default (CFG "Boot Animation")
+#else
+bool rocketAnim = false;
+#endif
+#if defined(ATTAKY_CORE)
+bool menuCarousel = true; // Attaky Core uses the carousel main menu
+#else
 bool menuCarousel = false;
+#endif
 int LauncherOnKey = -1;
 bool LauncherKeyLvl = false;
 bool noDotFiles;
@@ -536,7 +556,7 @@ void loop() {
 #ifndef DISABLE_OTA
         {"OTA", "Online Installer", [=]() { ota_function(); }},
 #endif
-        {"WUI", tiny ? "Start WebUI" : "Start Web User Interface", [=]() { loopOptionsWebUi(); }},
+        {"AppUI", "Start AppUI", [=]() { loopOptionsWebUi(); }},
 #if defined(SOC_USB_OTG_SUPPORTED) && !defined(DISABLE_MASS_STORAGE)
         {"USB",
                                          tiny ? "SD->USB" : "SD->USB Interface",

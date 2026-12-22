@@ -389,7 +389,7 @@ bool parseWebInstallManifest(const String &manifestJson, size_t uploadSize, Stri
     }
 
     String appLabel =
-        launcherInstallNextAppLabel(webInstallCtx.table, webInstallCtx.sourceName, "", "WebUI File");
+        launcherInstallNextAppLabel(webInstallCtx.table, webInstallCtx.sourceName, "", "AppUI File");
 
     if (!launcherSelectInstallLayout(
             webInstallCtx.table, appPartitionSize, appLabel, dataPartitions, webInstallCtx.appEntry, error
@@ -435,7 +435,7 @@ bool prepareWebInstallContext(int commandValue, size_t uploadSize, const WebPara
 
     if (stage.appImage) {
         String appLabel =
-            launcherInstallNextAppLabel(webInstallCtx.table, webInstallCtx.sourceName, "", "WebUI File");
+            launcherInstallNextAppLabel(webInstallCtx.table, webInstallCtx.sourceName, "", "AppUI File");
         if (!launcherPartitionCreateOtaApp(
                 webInstallCtx.table, stage.copySize, appLabel.c_str(), &webInstallCtx.appEntry, &error
             )) {
@@ -2199,7 +2199,7 @@ void startWebUiLoopCommon(bool mode_ap) {
     tft->drawRoundRect(5, 5, tftWidth - 10, tftHeight - 10, 5, ALCOLOR);
     tft->fillRoundRect(6, 6, tftWidth - 12, tftHeight - 12, 5, BGCOLOR);
     setTftDisplay(7, 7, ALCOLOR, _fp, BGCOLOR);
-    tft->drawCentreString("-= Launcher WebUI =-", tftWidth / 2, 0, 8);
+    tft->drawCentreString("-= Launcher AppUI =-", tftWidth / 2, 0, 8);
     // Short panels pull the URL and the body up.
     const bool shortPanel = panelHeight() < 200;
     tft->drawCentreString("http://launcher.local", tftWidth / 2, shortPanel ? 17 : 22, 1);
@@ -2257,7 +2257,7 @@ void startWebUi(const String &ssid, int encryptation, bool mode_ap) {
 #if defined(ENABLE_ESP_AT_INTERFACE)
     if (launcherWifiActiveBackend() == LauncherWifiBackend::EspAt) {
         launcherConsolePrintln("WebUI unavailable: ESP-AT backend has no local TCP/IP stack");
-        displayError("WebUI unavailable with ESP-AT WiFi");
+        displayError("AppUI unavailable with ESP-AT WiFi");
         return;
     }
 #endif

@@ -53,8 +53,7 @@ bool confirmAction(const String &message) {
         {"Confirm", [&]() { confirmed = true; } },
         {"Cancel",  [&]() { confirmed = false; }},
     };
-    displayRedStripe(message);
-    loopOptions(confirmOptions);
+    loopOptions(confirmOptions, false, ALCOLOR, BGCOLOR, true, 0, message);
     return confirmed;
 }
 

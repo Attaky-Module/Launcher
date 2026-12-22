@@ -135,7 +135,7 @@ function WifiConfig(target) {
     let wifiSsid;
     let wifiPwd;
     if (target === "usr") {
-        wifiSsid = prompt("Username of access Launcher", "admin");
+        wifiSsid = prompt("Username of access AppUI", "admin");
         wifiPwd = prompt("Password", "launcher");
     } else if (target === "ssid") {
         wifiSsid = prompt("SSID of your network", "");

@@ -362,11 +362,11 @@ RESTART:
     index = loopOptions(options, false, FGCOLOR, BGCOLOR, false, index);
     // First Exit
     if (index < 0) goto BACK_FOLDER;
-    // Check if it is Folder or operator (> Back)
-    if (options[index].color == uint16_t(FGCOLOR - 0x1111)) isFolder = true;
-    else isFolder = false;
-    if (options[index].color == uint16_t(ALCOLOR)) isOperator = true;
-    else isOperator = false;
+    // Check if it is Folder or operator (> Back) by label, not by colour:
+    // themes with ALCOLOR == FGCOLOR made every regular file look like the
+    // "> Back" operator, so the Install menu never opened.
+    isFolder = options[index].label.startsWith("/");
+    isOperator = (options[index].label == "> Back");
     if (filePicker && !isFolder && !isOperator) return fileToUse;
 
     // Long Press Detection
@@ -681,8 +681,7 @@ static bool installFromSdDynamic(
                     {"Restore Data",  [&]() { choice = 0; }},
                     {"Fresh Install", [&]() { choice = 1; }},
                 };
-                displayRedStripe("Previous backup found. Restore?");
-                loopOptions(opts);
+                loopOptions(opts, false, ALCOLOR, BGCOLOR, true, 0, "Previous backup found. Restore?");
                 shouldRestore = (choice == 0);
             } else {
                 shouldRestore = true;
