@@ -368,7 +368,7 @@ static bool kbScanHalf(uint8_t addr, uint8_t cols_out[KB_ROWS]) {
 #define GP_HAT_LEFT 0xF2
 #define GP_HAT_RIGHT 0xF3
 #define GP_ACT_SELECT 0x01 // A button -> SelPress
-#define GP_ACT_BACK 0x02   // B button -> EscPress
+#define GP_ACT_BACK 0x02   // B button / L1 / R1 -> EscPress
 
 // 0x22 (left): P00 FN_L1, P01 FN_L2, P02 DOWN, P03 RIGHT, P04 LEFT, P05 UP,
 //              P06 L1, P07 L2.
@@ -379,13 +379,13 @@ static const uint8_t gp_map_left[8] = {
     GP_HAT_RIGHT,
     GP_HAT_LEFT,
     GP_HAT_UP,
-    0,
+    GP_ACT_BACK, // L1 acts as back, like the Core L1 key
     0,
 };
 // 0x26 (right): P00 R2, P01 R1, P02 X, P03 A, P04 B, P05 Y, P06 FN_R2, P07 FN_R1.
 static const uint8_t gp_map_right[8] = {
     0,
-    0,
+    GP_ACT_BACK, // R1 acts as back, like the Core R1 key
     0,
     GP_ACT_SELECT,
     GP_ACT_BACK,
@@ -393,6 +393,9 @@ static const uint8_t gp_map_right[8] = {
     0,
     0,
 };
+
+// BOOT key on the Core module: IO38, direct GPIO, LOW = pressed.
+#define BOOT_BTN_PIN 38
 
 static bool gpLeftReady = false;
 static bool gpRightReady = false;
@@ -578,13 +581,20 @@ static void gamepadPoll() {
     uint8_t mergedLeft = gpLeftStable;
     uint8_t mergedRight = gpRightStable;
     uint8_t allPressed = (uint8_t)(mergedLeft | mergedRight);
-    if (allPressed == 0) return;
 
-    // Prev tracking for edge-detect. Declared up here so the wake-up early
-    // return below can sync them (otherwise a button held to wake the screen
-    // would fire as a fresh edge on the next poll).
+    // Prev tracking for edge-detect. Declared up here so the release path and
+    // the wake-up early return below can sync them (otherwise a button held
+    // to wake the screen would fire as a fresh edge, and a released button
+    // would still read as "newly pressed" on the next press).
     static uint8_t gpRightPrev = 0;
     static uint8_t gpLeftPrev = 0;
+    if (allPressed == 0) {
+        // Nothing held: sync Prev to the released state so the next press is
+        // seen as a fresh edge again.
+        gpRightPrev = 0;
+        gpLeftPrev = 0;
+        return;
+    }
 
     // A press while the screen is sleeping only wakes it.
     if (!wakeUpScreen()) {
@@ -607,6 +617,10 @@ static void gamepadPoll() {
         if (newlyRightEdge & (1u << pin)) {
             if (gp_map_right[pin] == GP_ACT_SELECT) selectPressed = true;
             else if (gp_map_right[pin] == GP_ACT_BACK) backPressed = true;
+        }
+        if (newlyLeftEdge & (1u << pin)) {
+            if (gp_map_left[pin] == GP_ACT_SELECT) selectPressed = true;
+            else if (gp_map_left[pin] == GP_ACT_BACK) backPressed = true;
         }
     }
     if (selectPressed) {
@@ -923,6 +937,9 @@ void _setup_gpio() {
     // ns4168ParkIdleLow).
     ns4168ParkIdleLow();
 
+    // BOOT key (IO38) is a direct GPIO; it is used as an extra BACK key.
+    pinMode(BOOT_BTN_PIN, INPUT_PULLUP);
+
     // 0x58 is a pure interrupt aggregator on this hardware: every pin an input.
     aw9523Configure(AW9523_INTAGG_ADDR, 0xFF, 0xFF, 0x00);
 
@@ -1113,6 +1130,31 @@ void InputHandler(void) {
                 // Both shoulder keys act as back, so either hand can reach it.
                 if (pressed & ((1u << KEY_BIT_L1) | (1u << KEY_BIT_R1))) EscPress = true;
                 return;
+            }
+        }
+    }
+
+    // BOOT key (IO38, direct GPIO, active low): acts as BACK, with the same
+    // wake-swallow and repeat behaviour as the host keys above.
+    {
+        static bool bootLast = false;
+        static bool bootArmed = true;
+        static uint32_t bootLastEmit = 0;
+        bool bootDown = (digitalRead(BOOT_BTN_PIN) == LOW);
+        bool bootNew = bootDown && !bootLast;
+        bootLast = bootDown;
+        if (!bootDown) {
+            bootArmed = true;
+        } else {
+            uint32_t now = launcherMillis();
+            if (bootArmed && (bootNew || (now - bootLastEmit) >= KEY_REPEAT_MS)) {
+                bootLastEmit = now;
+                if (!wakeUpScreen()) {
+                    AnyKeyPress = true;
+                    EscPress = true;
+                } else {
+                    bootArmed = false; // the press only woke the screen
+                }
             }
         }
     }

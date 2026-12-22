@@ -62,6 +62,7 @@ bool loadSettingsJson(const String &json);
 void setdimmerSet();
 void setBootTimer();
 void setUiColor();
+void setMainMenuLayout();
 void chargeMode();
 JsonObject ensureSettingsRoot();
 bool saveSessionToken(const String &token);

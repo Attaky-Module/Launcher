@@ -47,14 +47,19 @@ extern tft_display *tft;
 
 #define FREE_TFT delete tft;
 
+// title: optional question/message drawn inside the dialog box above the
+// options. Use it instead of displayRedStripe() + loopOptions(): the stripe
+// ends up hidden behind the box (only its ends peek out) and the question is
+// unreadable.
 int loopOptions(
     std::vector<Option> &options, bool bright = false, uint16_t al = ALCOLOR, uint16_t bg = BGCOLOR,
-    bool border = true, int index = 0
+    bool border = true, int index = 0, const String &title = String()
 );
 inline int loopOptions(
-    int index, std::vector<Option> &options, uint16_t al = ALCOLOR, uint16_t bg = BGCOLOR, bool border = true
+    int index, std::vector<Option> &options, uint16_t al = ALCOLOR, uint16_t bg = BGCOLOR, bool border = true,
+    const String &title = String()
 ) {
-    return loopOptions(options, false, al, bg, border, index);
+    return loopOptions(options, false, al, bg, border, index, title);
 }
 void loopVersions(const String &fid);
 void loopFirmware(bool isUpdate = false);
@@ -108,7 +113,7 @@ void displayScrollingText(const String &text, Opt_Coord &coord);
 // uint16_t fgcolor, uint16_t bgcolor);
 Opt_Coord drawOptions(
     int index, std::vector<Option> &options, std::vector<MenuOptions> &opt, uint16_t fgcolor,
-    uint16_t bgcolor, bool border, bool forceFullRedraw = true
+    uint16_t bgcolor, bool border, bool forceFullRedraw = true, const String &title = String()
 );
 
 void drawDeviceBorder();

@@ -237,34 +237,23 @@ int applySettingsFromRoot(JsonObject setting) {
     }
 
 #ifndef E_PAPER_DISPLAY
-    if (setting["FGCOLOR"].is<uint16_t>()) FGCOLOR = setting["FGCOLOR"].as<uint16_t>();
+    // "uiTheme" marks a config.conf written with the current theme table. Older
+    // files have no such key and carry colours from the old launcher's theme
+    // list (which showed up as wrong Attaky colours), so those values are not
+    // applied and the board default palette stays in use.
+    const bool applySavedTheme = setting["uiTheme"].is<String>();
+    if (applySavedTheme) uiTheme = setting["uiTheme"].as<String>();
     else {
         count++;
-        log_i("applySettingsFromRoot: missing FGCOLOR");
+        log_i("applySettingsFromRoot: missing uiTheme, keeping default colours");
     }
 
-    if (setting["BGCOLOR"].is<uint16_t>()) BGCOLOR = setting["BGCOLOR"].as<uint16_t>();
-    else {
-        count++;
-        log_i("applySettingsFromRoot: missing BGCOLOR");
-    }
-
-    if (setting["ALCOLOR"].is<uint16_t>()) ALCOLOR = setting["ALCOLOR"].as<uint16_t>();
-    else {
-        count++;
-        log_i("applySettingsFromRoot: missing ALCOLOR");
-    }
-
-    if (setting["odd"].is<uint16_t>()) odd_color = setting["odd"].as<uint16_t>();
-    else {
-        count++;
-        log_i("applySettingsFromRoot: missing odd");
-    }
-
-    if (setting["even"].is<uint16_t>()) even_color = setting["even"].as<uint16_t>();
-    else {
-        count++;
-        log_i("applySettingsFromRoot: missing even");
+    if (applySavedTheme) {
+        if (setting["FGCOLOR"].is<uint16_t>()) FGCOLOR = setting["FGCOLOR"].as<uint16_t>();
+        if (setting["BGCOLOR"].is<uint16_t>()) BGCOLOR = setting["BGCOLOR"].as<uint16_t>();
+        if (setting["ALCOLOR"].is<uint16_t>()) ALCOLOR = setting["ALCOLOR"].as<uint16_t>();
+        if (setting["odd"].is<uint16_t>()) odd_color = setting["odd"].as<uint16_t>();
+        if (setting["even"].is<uint16_t>()) even_color = setting["even"].as<uint16_t>();
     }
 #endif
 
@@ -343,6 +332,7 @@ void populateSettingsFromGlobals(JsonObject setting) {
     setting[rot_dev_name] = rotation;
     String key_dev_name = get_efuse_mac_as_string() + "-" + device_name + "-key";
     setting[key_dev_name] = LauncherOnKey;
+    setting["uiTheme"] = uiTheme;
     setting["FGCOLOR"] = FGCOLOR;
     setting["BGCOLOR"] = BGCOLOR;
     setting["ALCOLOR"] = ALCOLOR;
@@ -612,32 +602,25 @@ void settings_menu() {
     returnToMenu = false;
     while (idx >= 0 && !returnToMenu) {
         options = {
-#ifndef E_PAPER_DISPLAY
-            {"Charge Mode",
-                                   [=]() {
-                 chargeMode();
-                 returnToMenu = true;
-             }                                                                          },
-#endif
 #if !defined(E_PAPER_DISPLAY)
             {"UI Color",
-                                   [=]() {
+                                         [=]() {
                  setUiColor();
                  saveConfigs();
-             }                                                                          },
+             }                                                                                },
 #endif
 #if !defined(LYLYGO_TDECK_PRO)
             {"Orientation",
-                                   [=]() {
+                                         [=]() {
                  gsetRotation(true);
                  saveConfigs();
-             }                                                                          },
+             }                                                                                },
 #endif
             {"[" + String(bright) + "] Brightness",
-                                   [=]() {
+                                         [=]() {
                  setBrightnessMenu();
                  saveConfigs();
-             }                                                                          },
+             }                                                                                },
             {"[" + String(dimmerSet) + "] Dim time", [=]() {
                  setdimmerSet();
                  saveConfigs();
@@ -697,11 +680,11 @@ void settings_menu() {
                                matrixRain = !matrixRain;
                                saveConfigs();
                            }});
-        // Carousel main menu: the selected tile sits centered and enlarged with
-        // its neighbours smaller to the sides; Prev/Next rotate the carousel.
-        // The default layout is the upstream fixed grid.
-        options.push_back({menuCarousel ? "[x] Carousel main menu" : "[ ] Carousel main menu", [=]() {
-                               menuCarousel = !menuCarousel;
+        // Main menu layout: the Original UI (upstream fixed grid) or the
+        // Carousel UI (selected tile centered and enlarged, neighbours to the
+        // sides, Prev/Next rotate the ring).
+        options.push_back({"[" + String(menuCarousel ? "Carousel" : "Original") + "] Main Menu UI", [=]() {
+                               setMainMenuLayout();
                                saveConfigs();
                            }});
 #if defined(LAUNCHER_GPIO_KEYS)
@@ -981,67 +964,62 @@ void setBrightnessMenu() {
 **  Function: setUiColor
 **  Change Ui Color scheme
 **********************************************************************/
+// UI Color themes. The two Attaky entries use the brand colours of the v0.1.5
+// launcher: "Attaky" = #c72b2f red ink on white, "Attaky Dark" = #ff1744 red
+// ink on black. odd/even are the zebra-row shades used behind list rows.
+struct LauncherThemeEntry {
+    const char *name;
+    uint16_t fg, bg, al, odd, even;
+};
+
+static const LauncherThemeEntry kThemes[] = {
+    {"Attaky",      0xC166, 0xE71C, 0xC166, 0xE71C, 0xD6DA}, // #c72b2f on light grey (#e5e5e5), zebra #d9d9d9
+    {"Attaky Dark", 0xF8C8, 0x0000, 0xF8C8, 0x2104, 0x18C3}, // #ff1744 on black
+    {"Red",         0xF800, 0x0000, 0xE3E0, 0xFBC0, 0xAAC0},
+    {"Blue",        0x94BF, 0x0000, 0xD81F, 0xD69F, 0x079F},
+    {"Yellow",      0xFFE0, 0x0000, 0xFB80, 0x9480, 0xBAE0},
+    {"Purple",      0xE01F, 0x0000, 0xF800, 0xF57F, 0x89D3},
+    {"White",       0xFFFF, 0x0000, 0x6B6D, 0x630C, 0x8410},
+    {"Black",       0x0000, 0xFFFF, 0x6B6D, 0x8C71, 0xB596},
+};
+
+static const int kThemeCount = sizeof(kThemes) / sizeof(kThemes[0]);
+
 void setUiColor() {
-    options = {
-        {"Attaky",
-         [&]() {
-             FGCOLOR = 0x07E0;
-             BGCOLOR = 0x0000;
-             ALCOLOR = 0xF800;
-             odd_color = 0x30c5;
-             even_color = 0x32e5;
-         }, _CLR_(FGCOLOR, 0x07E0)},
-        {"Red",
-         [&]() {
-             FGCOLOR = 0xF800;
-             BGCOLOR = 0x0000;
-             ALCOLOR = 0xE3E0;
-             odd_color = 0xFBC0;
-             even_color = 0xAAC0;
-         }, _CLR_(FGCOLOR, 0xF800)},
-        {"Blue",
-         [&]() {
-             FGCOLOR = 0x94BF;
-             BGCOLOR = 0x0000;
-             ALCOLOR = 0xd81f;
-             odd_color = 0xd69f;
-             even_color = 0x079F;
-         }, _CLR_(FGCOLOR, 0x94BF)},
-        {"Yellow",
-         [&]() {
-             FGCOLOR = 0xFFE0;
-             BGCOLOR = 0x0000;
-             ALCOLOR = 0xFB80;
-             odd_color = 0x9480;
-             even_color = 0xbae0;
-         }, _CLR_(FGCOLOR, 0xFFE0)},
-        {"Purple",
-         [&]() {
-             FGCOLOR = 0xe01f;
-             BGCOLOR = 0x0000;
-             ALCOLOR = 0xF800;
-             odd_color = 0xf57f;
-             even_color = 0x89d3;
-         }, _CLR_(FGCOLOR, 0xe01f)},
-        {"White",
-         [&]() {
-             FGCOLOR = 0xFFFF;
-             BGCOLOR = 0x0000;
-             ALCOLOR = 0x6b6d;
-             odd_color = 0x630C;
-             even_color = 0x8410;
-         }, _CLR_(FGCOLOR, 0xFFFF)},
-        {"Black",
-         [&]() {
-             FGCOLOR = 0x0000;
-             BGCOLOR = 0xFFFF;
-             ALCOLOR = 0x6b6d;
-             odd_color = 0x8c71;
-             even_color = 0xb596;
-         }, _CLR_(FGCOLOR, 0x0000)},
-    };
+    options = {};
+    for (int i = 0; i < kThemeCount; i++) {
+        const LauncherThemeEntry &t = kThemes[i];
+        uint16_t fg = t.fg, bg = t.bg, al = t.al, odd = t.odd, even = t.even;
+        options.push_back(
+            {t.name,
+             [&, fg, bg, al, odd, even, i]() {
+                 FGCOLOR = fg;
+                 BGCOLOR = bg;
+                 ALCOLOR = al;
+                 odd_color = odd;
+                 even_color = even;
+                 uiTheme = kThemes[i].name;
+             },
+             _CLR_(FGCOLOR, t.fg)}
+        );
+    }
     loopOptions(options);
     displayRedStripe("Saving...");
+}
+
+/*********************************************************************
+**  Function: setMainMenuLayout
+**  Choose the Original UI (fixed grid) or the Carousel UI main menu
+**********************************************************************/
+void setMainMenuLayout() {
+    bool carousel = menuCarousel;
+    options = {
+        {"Original UI", [&]() { carousel = false; }, _CLR_(menuCarousel, false)},
+        {"Carousel UI", [&]() { carousel = true; },  _CLR_(menuCarousel, true) },
+    };
+    loopOptions(options);
+    menuCarousel = carousel;
+    tft->fillScreen(BGCOLOR);
 }
 /*********************************************************************
 **  Function: setdimmerSet
@@ -1134,6 +1112,7 @@ bool saveIntoNVS() {
     ok &= lnvs::setBool(h, "wifiAutoConnect", wifiAutoConnect);
     ok &= lnvs::setBool(h, "matrixRain", matrixRain);
     ok &= lnvs::setBool(h, "menuCarousel", menuCarousel);
+    ok &= lnvs::setString(h, "uiTheme", uiTheme.c_str());
     ok &= lnvs::setInt(h, "LauncherOnKey", LauncherOnKey);
     ok &= lnvs::setBool(h, "LauncherKeyLvl", LauncherKeyLvl);
     ok &= lnvs::setBool(h, "noDotFiles", noDotFiles);
@@ -1223,7 +1202,11 @@ void defaultValues() {
     DDLB = false;
     wifiAutoConnect = false;
     matrixRain = true;
+#if defined(ATTAKY_CORE)
+    menuCarousel = true;
+#else
     menuCarousel = false;
+#endif
     LauncherOnKey = -1;
     LauncherKeyLvl = false;
     noDotFiles = true;
@@ -1235,12 +1218,21 @@ void defaultValues() {
     ALCOLOR = 0x8888;
     odd_color = 0x5555;
     even_color = 0x2222;
+    uiTheme = "Black";
+#elif defined(ATTAKY_CORE)
+    FGCOLOR = 0xC166;
+    BGCOLOR = 0xE71C;
+    ALCOLOR = 0xC166;
+    odd_color = 0xE71C;
+    even_color = 0xD6DA;
+    uiTheme = "Attaky";
 #else
     FGCOLOR = 0x07E0;
     BGCOLOR = 0x0000;
     ALCOLOR = 0xF800;
     odd_color = 0x30c5;
     even_color = 0x32e5;
+    uiTheme = "Attaky";
 #endif
     dev_mode = false;
     autoConnect = true;
@@ -1274,6 +1266,10 @@ bool getFromNVS() {
     lnvs::getBool(h, "wifiAutoConnect", wifiAutoConnect);
     lnvs::getBool(h, "matrixRain", matrixRain);
     lnvs::getBool(h, "menuCarousel", menuCarousel);
+    {
+        String storedTheme = lnvs::getString(h, "uiTheme", 15);
+        if (storedTheme.length()) uiTheme = storedTheme;
+    }
     lnvs::getInt(h, "LauncherOnKey", LauncherOnKey);
     lnvs::getBool(h, "LauncherKeyLvl", LauncherKeyLvl);
     lnvs::getBool(h, "noDotFiles", noDotFiles);

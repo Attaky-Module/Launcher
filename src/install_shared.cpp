@@ -26,7 +26,7 @@ void launcherSaveInstalledAppMetadata(
 ) {
     if (appEntry.offset == 0) {
         lastInstalledApp = launcherInstallAppDisplayName(sourceName, preferredName);
-        if (lastInstalledApp.isEmpty()) lastInstalledApp = "WebUI File";
+        if (lastInstalledApp.isEmpty()) lastInstalledApp = "AppUI File";
         return;
     }
 

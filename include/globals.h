@@ -31,6 +31,8 @@ extern uint16_t ALCOLOR;
 extern uint16_t BGCOLOR;
 extern uint16_t odd_color;
 extern uint16_t even_color;
+// Name of the selected UI Color theme (stored in config.conf as "uiTheme").
+extern String uiTheme;
 
 struct Option {
     String label;
