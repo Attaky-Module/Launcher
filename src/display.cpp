@@ -456,9 +456,11 @@ drawRocketFrame(int topMargin, int logoX, int logoY, int titleX, int titleY, int
 
     static std::vector<Rect> prev; // rects drawn on the last frame (wiped first)
     static std::vector<Spark> sparks;
-    static float rx = 0, ry = 0, vx = 3.5f, vy = -4.4f;
-    static bool active = false;
-    static int waitFrames = 0;
+    static float rx = 0, ry = 0;                // top-left of the rotated sprite box
+    static float dirX = 0.707f, dirY = -0.707f; // flight direction (up-right)
+    static float speed = 0;                     // current speed, px per frame
+    static int phase = 0;                       // 0 = hidden, 1 = on screen igniting, 2 = blasting off
+    static int phaseFrames = 0;
     static uint32_t lastFrame = 0;
     static int cachedW = -1, cachedH = -1, cachedTop = -2, cachedLogoX = -3, cachedLogoY = -3;
     static bool cachedFits = false;
@@ -475,8 +477,8 @@ drawRocketFrame(int topMargin, int logoX, int logoY, int titleX, int titleY, int
         cachedFits = logoX >= 0;
         prev.clear();
         sparks.clear();
-        active = false;
-        waitFrames = launcherRandom(4, 26); // first launch within about a second
+        phase = 0;
+        phaseFrames = launcherRandom(2, 10); // first rocket appears within about a third of a second
     }
 
     uint32_t now = launcherMillis();
@@ -503,31 +505,41 @@ drawRocketFrame(int topMargin, int logoX, int logoY, int titleX, int titleY, int
     }
     prev.clear();
 
-    // 2. Launch or advance the rocket: bottom-left corner to top-right corner.
-    if (!active) {
-        if (--waitFrames <= 0) {
-            active = true;
-            vx = 3.2f + (float)launcherRandom(0, 10) / 10.0f; // 3.2 .. 4.1 px per frame
-            const float slope =
-                -((float)tftHeight + 2.0f * kBox) / ((float)tftWidth + 2.0f * kBox); // corner to corner
-            vy = vx * slope;
-            rx = -(float)kBox + (float)launcherRandom(0, 14) - 6;
-            ry = (float)tftHeight - 2 + (float)launcherRandom(0, 10);
+    // 2. State machine: wait hidden -> sit on screen at the bottom-left and ignite ->
+    //    blast off fast to the top-right corner.
+    if (phase == 0) {
+        if (--phaseFrames <= 0) {
+            phase = 1;
+            rx = (float)launcherRandom(4, 18);
+            ry = (float)(tftHeight - kBox - 2 - launcherRandom(0, 16));
+            phaseFrames = launcherRandom(8, 15); // about 0.25 .. 0.5 s of ignition on screen
             sparks.clear();
         } else {
             return drew;
         }
     }
-    if (active) {
-        rx += vx;
-        ry += vy;
-        if (rx > (float)tftWidth + 2 || ry < -(float)kBox - 2) {
-            active = false;
-            waitFrames = launcherRandom(20, 60); // 0.7 .. 2 s between passes
+    if (phase == 1) {
+        if (--phaseFrames <= 0) {
+            phase = 2;
+            const float dx = ((float)tftWidth + 2.0f) - rx;
+            const float dy = -(float)kBox - 2.0f - ry;
+            const float len = sqrtf(dx * dx + dy * dy);
+            dirX = dx / len;
+            dirY = dy / len;
+            speed = 1.5f; // starts slow, then the blast-off accelerates
+        }
+    } else if (phase == 2) {
+        speed += 1.1f;
+        if (speed > 11.0f) speed = 11.0f;
+        rx += dirX * speed;
+        ry += dirY * speed;
+        if (rx > (float)tftWidth + 2.0f || ry < -(float)kBox - 2.0f) {
+            phase = 0;
+            phaseFrames = launcherRandom(10, 30); // 0.33 .. 1 s before the next rocket
         }
     }
 
-    if (active) {
+    if (phase != 0) {
         const int ix = (int)rx, iy = (int)ry;
         auto put = [&](int x, int y, int w, int h, uint16_t c) {
             if (!isFree(x, y, w, h)) return;
@@ -536,36 +548,45 @@ drawRocketFrame(int topMargin, int logoX, int logoY, int titleX, int titleY, int
         };
         // cartoon jet from the tail, pointing down-left and wobbling each frame
         const int tx = ix + kTailX, ty = iy + kTailY;
-        const int fl = 2 + launcherRandom(0, 3);
-        put(tx - 3, ty + 1, 3, 3, (uint16_t)0xFFE0); // bright yellow core
-        put(tx - 5, ty + 3, 2, 2, (uint16_t)0xFD20); // orange
-        if (fl >= 3) put(tx - 7, ty + 5, 2, 2, (uint16_t)0xFD20);
-        if (fl >= 4) put(tx - 9, ty + 7, 1, 1, (uint16_t)0xF800); // red tip
+        if (phase == 1) {
+            // ignition: a small flame licking the tail
+            put(tx - 2, ty + 1, 2, 2, (uint16_t)0xFFE0);
+            if (launcherRandom(0, 2) == 0) put(tx - 4, ty + 3, 1, 1, (uint16_t)0xFD20);
+        } else {
+            const int fl = 2 + launcherRandom(0, 2) + (int)(speed / 3.0f);
+            put(tx - 3, ty + 1, 3, 3, (uint16_t)0xFFE0); // bright yellow core
+            put(tx - 5, ty + 3, 3, 3, (uint16_t)0xFD20); // orange
+            if (fl >= 4) put(tx - 8, ty + 6, 2, 2, (uint16_t)0xFD20);
+            if (fl >= 5) put(tx - 10, ty + 8, 2, 2, (uint16_t)0xF800); // red tip
+            if (fl >= 6) put(tx - 12, ty + 10, 1, 1, (uint16_t)0xF800);
+        }
         // the rotated cartoon rocket: horizontal runs per row
         for (const Run &r : runs) {
             const uint16_t c = r.type == 0 ? FGCOLOR : (r.type == 1 ? (uint16_t)0xFFFF : (uint16_t)0x5D9F);
             put(ix + r.dx, iy + r.dy, r.len, 1, c);
         }
-        // new sparks at the tail, then drift down-left and age the old ones
-        const int n = launcherRandom(1, 3);
-        for (int i = 0; i < n; i++)
-            sparks.push_back(
-                {rx + (float)(kTailX - 1),
-                 ry + (float)(kTailY + 1) + (float)launcherRandom(0, 3) - 1.0f,
-                 (int8_t)launcherRandom(10, 18)}
-            );
+        // sparks while flying: new ones at the tail, then drift down-left and age
+        if (phase == 2) {
+            const int n = launcherRandom(1, 3);
+            for (int i = 0; i < n; i++)
+                sparks.push_back(
+                    {rx + (float)(kTailX - 1),
+                     ry + (float)(kTailY + 1) + (float)launcherRandom(0, 3) - 1.0f,
+                     (int8_t)launcherRandom(8, 14)}
+                );
+        }
         for (size_t i = 0; i < sparks.size();) {
             Spark &sp = sparks[i];
-            sp.x -= 0.8f + (float)launcherRandom(0, 8) / 10.0f;
-            sp.y += 0.8f + (float)launcherRandom(0, 8) / 10.0f;
+            sp.x -= 1.0f + (float)launcherRandom(0, 9) / 10.0f;
+            sp.y += 1.0f + (float)launcherRandom(0, 9) / 10.0f;
             sp.life--;
             if (sp.life <= 0 || sp.x < 0 || sp.y > (float)(tftHeight - 1)) {
                 sparks[i] = sparks.back();
                 sparks.pop_back();
                 continue;
             }
-            const uint16_t c = sp.life > 11 ? (uint16_t)0xFD20 : (sp.life > 6 ? ALCOLOR : DARKGREY);
-            put((int)sp.x, (int)sp.y, sp.life > 7 ? 2 : 1, 1, c);
+            const uint16_t c = sp.life > 8 ? (uint16_t)0xFD20 : (sp.life > 4 ? ALCOLOR : DARKGREY);
+            put((int)sp.x, (int)sp.y, sp.life > 5 ? 2 : 1, 1, c);
             i++;
         }
     }
