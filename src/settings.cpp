@@ -235,6 +235,11 @@ int applySettingsFromRoot(JsonObject setting) {
         count++;
         log_i("applySettingsFromRoot: missing rotation");
     }
+#if defined(ATTAKY_CORE)
+    // Landscape-native board: never restore a stored rotation (config.conf can
+    // still hold one saved before the Orientation entry was hidden).
+    rotation = ROTATION + ROT_OFFSET;
+#endif
 
 #ifndef E_PAPER_DISPLAY
     if (setting["FGCOLOR"].is<uint16_t>()) FGCOLOR = setting["FGCOLOR"].as<uint16_t>();
@@ -626,7 +631,11 @@ void settings_menu() {
                  saveConfigs();
              }                                                                          },
 #endif
-#if !defined(LYLYGO_TDECK_PRO)
+// attaky-core is landscape-native: its touch adapter maps only the native
+// rotation (boards/attaky-core/interface.cpp, touchMapToScreen), so any other
+// orientation misplaces every touch. The entry is hidden there, and a stored
+// rotation is pinned back where it is read (getFromNVS / applySettingsFromRoot).
+#if !defined(LYLYGO_TDECK_PRO) && !defined(ATTAKY_CORE)
             {"Orientation",
                                    [=]() {
                  gsetRotation(true);
@@ -1280,6 +1289,11 @@ bool getFromNVS() {
     lnvs::getBool(h, "autoBackup", autoBackup);
     lnvs::getBool(h, "askSpiffs", askSpiffs);
     lnvs::getInt(h, "rotation", rotation);
+#if defined(ATTAKY_CORE)
+    // Landscape-native board: never restore a stored rotation (same reason as
+    // in applySettingsFromRoot); this read runs before the first setRotation().
+    rotation = ROTATION + ROT_OFFSET;
+#endif
     nvs_get_u16(h, "FGCOLOR", &FGCOLOR);
     nvs_get_u16(h, "BGCOLOR", &BGCOLOR);
     nvs_get_u16(h, "ALCOLOR", &ALCOLOR);

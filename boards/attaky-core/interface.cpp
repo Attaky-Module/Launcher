@@ -14,8 +14,9 @@
 //                    INA226 @ 0x40 (18650 Cell 1.0), INA219 @ 0x44
 //                    (Standard Cell 1.1)
 //
-// The display (SPI) and the SD card (its own SPI bus) need no code here;
-// they are fully described by the pin macros.
+// The display (SPI) needs no code here; the pin macros describe it. The SD
+// card shares its bus pins across the Expand modules, but the chip select
+// depends on the fitted module and is picked at boot (setupExpandModule).
 
 #include "idf/launcher_platform.h"
 #include "powerSave.h"
@@ -62,10 +63,12 @@
 // Port 1 of the 0x59 expander.
 //   P10/P11/P12 = RGB LED cathodes (active low) -- outputs, kept off
 //   P13         = CTP_RESET (active low)        -- output
-//   P14..P17    = routed off-module             -- left as inputs
+//   P14         = LoRa Pager vibration motor    -- output, kept off (an input
+//                 leaves the motor driver floating; no other module uses it)
+//   P15..P17    = routed off-module             -- left as inputs
 #define AW9523_KEYS_DIR_P0 0xFF           // all keys are inputs
-#define AW9523_KEYS_DIR_P1 0xF0           // P10..P13 outputs, P14..P17 inputs
-#define AW9523_KEYS_OUT_P1_RUN 0x0F       // LEDs off, CTP out of reset
+#define AW9523_KEYS_DIR_P1 0xE0           // P10..P14 outputs, P15..P17 inputs
+#define AW9523_KEYS_OUT_P1_RUN 0x0F       // LEDs off, CTP out of reset, motor off
 #define AW9523_KEYS_OUT_P1_CTP_RESET 0x07 // same, but CTP_RESET asserted low
 #define AW9523_P1_BIT_CTP_RESET (1u << 3)
 
@@ -155,6 +158,50 @@ static void ns4168ParkIdleLow() {
     (void)r;
 }
 
+// ---- Expand module: LoRa Pager family or Media-IO ------------------
+//
+// Expand_LoRa-Pager_1.0 and Expand_LoRa-Pager-1W_1.0 carry a microSD slot on
+// the same SCK/MOSI/MISO as Media-IO, but IO8 is the LoRa chip select there
+// and the card sits on IO39. The two Pagers are pin-identical.
+#define PAGER_SD_CS GPIO_NUM_39
+#define PAGER_LORA_NSS GPIO_NUM_8
+#define PAGER_BUZZER GPIO_NUM_40
+
+// Level first, direction second, so the pin never glitches to the other level.
+static void driveGpio(gpio_num_t pin, uint32_t level) {
+    gpio_set_level(pin, level);
+    pinMode(pin, OUTPUT);
+}
+
+// The Pagers pull the SD chip select up with 10k; on Media-IO the same pin is
+// the microphone clock input with no pull-up. Discharge the pin, release it
+// and look again: only a pull-up brings it back within microseconds. All
+// three samples must agree.
+static bool pagerModuleFitted() {
+    for (uint8_t i = 0; i < 3; i++) {
+        driveGpio(PAGER_SD_CS, 0);
+        delayMicroseconds(200);
+        pinMode(PAGER_SD_CS, INPUT);
+        delayMicroseconds(20);
+        if (gpio_get_level(PAGER_SD_CS) == 0) return false;
+    }
+    return true;
+}
+
+// Runs before anything drives an Expand module pin: the amp park below would
+// fight the GPS output on IO17 of a Pager.
+static void setupExpandModule() {
+    if (!pagerModuleFitted()) {
+        ns4168ParkIdleLow();
+        return;
+    }
+    launcherConsolePrintf("attaky-core: LoRa Pager module, SD on IO39\n");
+    _cs = PAGER_SD_CS;
+    driveGpio(PAGER_SD_CS, 1);
+    driveGpio(PAGER_LORA_NSS, 1); // keeps the radio off the shared bus
+    driveGpio(PAGER_BUZZER, 0);
+}
+
 // ---- Control_Keyboard_(Bottom)_1.0 module -------------------------
 //
 // The optional QWERTY keyboard module stacks under the Core on the same
@@ -196,13 +243,15 @@ static const uint8_t kb_row_drive[KB_ROWS] = {0xFE, 0xFD, 0xFB, 0xF7, 0xEF};
 #define KB_NONE 0x00
 #define KB_SHIFT 0xF1
 #define KB_FN 0xF2
-#define KB_ALT 0xF3   // recognised but currently has no layer
-#define KB_TAB 0xF4   // recognised but currently has no layer
-#define KB_LANG 0xF5  // recognised but currently has no layer
-#define KB_MIC 0xF6   // recognised but currently has no layer
-#define KB_SYM 0xF7   // '#' physical key, treated as Fn alias
-#define KB_DEL 0xF8   // maps to KeyStroke.del
-#define KB_ENTER 0xF9 // maps to KeyStroke.enter (+ SelPress for menus)
+#define KB_ALT 0xF3     // recognised but currently has no layer
+#define KB_TAB 0xF4     // recognised but currently has no layer
+#define KB_LANG 0xF5    // recognised but currently has no layer
+#define KB_MIC 0xF6     // recognised but currently has no layer
+#define KB_SYM 0xF7     // '#' physical key, treated as Fn alias
+#define KB_DEL 0xF8     // maps to KeyStroke.del
+#define KB_ENTER 0xF9   // maps to KeyStroke.enter (+ SelPress for menus)
+#define KB_BACK 0xFA    // T9: menu BACK, cancels text entry
+#define KB_CONFIRM 0xFB // T9: same as the host SELECT key
 
 // Left half (0x5A) base layer (no modifier).
 static const uint8_t kb_map_left[KB_ROWS][KB_COLS] = {
@@ -223,6 +272,19 @@ static const uint8_t kb_map_right[KB_ROWS][KB_COLS] = {
     {'h',     'j', 'k',    'l',     KB_DEL  }, // ROW2
     {'b',     'n', 'm',    KB_NONE, KB_ENTER}, // ROW3
     {KB_NONE, '.', KB_MIC, KB_SYM,  KB_FN   }, // ROW4
+};
+
+// Control_Keyboard_(T9)_1.0: a single AW9523 @ 0x5B wired like a Bottom half
+// (P1[0..4] driven, P0[0..4] read, LED on P1[5..7]) with its own 25 keys. The
+// PCB is mounted turned by 90 degrees, so each ROW here is a physical column,
+// read from the bottom key up. Letters still come from the touch keyboard.
+static const uint8_t kb_map_t9[KB_ROWS][KB_COLS] = {
+    // COL0    COL1     COL2    COL3      COL4
+    {' ',      KB_LANG, KB_ALT, KB_SHIFT, KB_TAB    }, // ROW0
+    {',',      '7',     '4',    '1',      KB_BACK   }, // ROW1
+    {'0',      '8',     '5',    '2',      KB_MIC    }, // ROW2
+    {'.',      '9',     '6',    '3',      KB_CONFIRM}, // ROW3
+    {KB_ENTER, '?',     '#',    KB_DEL,   KB_FN     }, // ROW4
 };
 
 // Translate a base key under the current Shift/Fn state. Returns the
@@ -302,6 +364,7 @@ static char kbTranslateChar(uint8_t base, bool shift, bool fn) {
 // reading drives both edge events and the confirm-on-change debounce.
 static bool kbLeftReady = false;
 static bool kbRightReady = false;
+static bool kbIsT9 = false; // the chip @ 0x5B is a T9 keyboard, not a right half
 static uint8_t kbLeftStable[KB_ROWS] = {0};
 static uint8_t kbRightStable[KB_ROWS] = {0};
 
@@ -457,9 +520,11 @@ static void keyboardPoll() {
     if (rOk) memcpy(kbRightCur, right, sizeof(kbRightCur));
 
     // Modifier state is computed from whatever is currently held down.
-    bool shift = (kbLeftCur[3] & (1u << 0)) != 0;    // SFT at ROW3xCOL0
-    bool fn = ((kbRightCur[4] & (1u << 4)) != 0)     // Fn at ROW4xCOL4
-              || ((kbRightCur[4] & (1u << 3)) != 0); // SYM ('#') aliases Fn
+    const uint8_t (*rightMap)[KB_COLS] = kbIsT9 ? kb_map_t9 : kb_map_right;
+    bool shift = (kbLeftCur[3] & (1u << 0)) != 0;         // SFT at ROW3xCOL0
+    bool fn = (kbRightCur[4] & (1u << 4)) != 0;           // Fn at ROW4xCOL4 on both
+    if (kbIsT9) shift = (kbRightCur[0] & (1u << 3)) != 0; // Shift at ROW0xCOL3
+    else fn = fn || (kbRightCur[4] & (1u << 3)) != 0;     // SYM ('#') aliases Fn
 
     // A keypress while the screen is asleep only wakes it -- do not emit
     // ENTER/DEL/char events this frame (matches gamepadPoll). This MUST run
@@ -498,8 +563,14 @@ static void keyboardPoll() {
             emitted = true;
             return;
         }
-        if (base == KB_DEL) {
-            if (fn) {
+        if (base == KB_CONFIRM) {
+            // No KeyStroke: the text entry screen would swallow SelPress.
+            SelPress = true;
+            AnyKeyPress = true;
+            return;
+        }
+        if (base == KB_DEL || base == KB_BACK) {
+            if (fn || base == KB_BACK) {
                 // Fn+DEL = ESC: set the full ESC set (exit_key + fn for the
                 // on-screen-keyboard check in mykeyboard.cpp, plus EscPress
                 // so the Launcher menu / sub-menus also treat it as BACK).
@@ -530,7 +601,7 @@ static void keyboardPoll() {
         uint8_t newlyR = (uint8_t)(kbRightCur[row] & ~kbRightPrev[row]);
         for (uint8_t col = 0; col < KB_COLS; col++) {
             if (newlyL & (1u << col)) emitCell(kb_map_left[row][col]);
-            if (newlyR & (1u << col)) emitCell(kb_map_right[row][col]);
+            if (newlyR & (1u << col)) emitCell(rightMap[row][col]);
         }
     }
 
@@ -918,16 +989,15 @@ static void touchMapToScreen(uint16_t panelX, uint16_t panelY, uint16_t *sx, uin
 void _setup_gpio() {
     Wire.begin(ATTAKY_SDA, ATTAKY_SCL, 400000);
 
-    // Park the NS4168 amp's I2S pins low before anything else: the amp is
-    // always on and the pins float when no driver owns them (see comment at
-    // ns4168ParkIdleLow).
-    ns4168ParkIdleLow();
+    // First, because it also stops a Pager's motor: P14 resets to low @ 0x59.
+    keysReady =
+        aw9523Configure(AW9523_KEYS_ADDR, AW9523_KEYS_DIR_P0, AW9523_KEYS_DIR_P1, AW9523_KEYS_OUT_P1_RUN);
+
+    setupExpandModule();
 
     // 0x58 is a pure interrupt aggregator on this hardware: every pin an input.
     aw9523Configure(AW9523_INTAGG_ADDR, 0xFF, 0xFF, 0x00);
 
-    keysReady =
-        aw9523Configure(AW9523_KEYS_ADDR, AW9523_KEYS_DIR_P0, AW9523_KEYS_DIR_P1, AW9523_KEYS_OUT_P1_RUN);
     if (!keysReady) launcherConsolePrintf("attaky-core: AW9523 not responding at 0x59\n");
 
     // Key-press feedback LED: constant-current dimming when the chip allows
@@ -945,8 +1015,11 @@ void _setup_gpio() {
     // to "absent" until a successful init flips them ready.
     kbLeftReady = kbInitHalf(KB_LEFT_ADDR);
     kbRightReady = kbInitHalf(KB_RIGHT_ADDR);
+    // The Bottom keyboard always has both chips, the T9 keyboard only 0x5B. A
+    // left half that answers but failed its init still means Bottom.
+    kbIsT9 = kbRightReady && !kbLeftReady && !i2cProbe(KB_LEFT_ADDR);
     if (kbLeftReady || kbRightReady)
-        launcherConsolePrintf("attaky-core: keyboard L=%d R=%d\n", kbLeftReady, kbRightReady);
+        launcherConsolePrintf("attaky-core: keyboard L=%d R=%d T9=%d\n", kbLeftReady, kbRightReady, kbIsT9);
     gpLeftReady = gpInitHalf(GP_LEFT_ADDR);
     gpRightReady = gpInitHalf(GP_RIGHT_ADDR);
     if (gpLeftReady || gpRightReady)
